@@ -6,6 +6,8 @@ Covers:
 - SHA-256 dedup: 409 on the single route, per-file rejection in a batch,
   intra-batch duplicates, conversation-scoped / failed rows never block
 - enqueue failure rolls the upload back (503 / rejected)
+- LlamaParse credit check: 402 / per-file rejection when the balance cannot cover
+  the PDF, nothing left behind; skipped when unknown or Docling takes over
 - both upload routes are exempt from rate limiting
 """
 
@@ -242,6 +244,139 @@ class TestBatchUpload:
         assert result["status"] == "rejected"
         assert "queue unavailable" in result["error"]
         db.delete.assert_called_once()
+
+
+@pytest.fixture
+def credits(monkeypatch, llamaparse_parser):
+    """The balance and the page count of every uploaded file (an int or a list)."""
+    from ai_api import llama_credits
+    from ai_api.llama_credits import Balance
+    from ai_api.routes import knowledge_base
+
+    def _set(remaining, pages):
+        monkeypatch.setattr(
+            llama_credits, "_fetch_balance", AsyncMock(return_value=Balance(remaining))
+        )
+        llama_credits.reset_cache()
+        counter = MagicMock(
+            side_effect=pages if isinstance(pages, list) else None, return_value=pages
+        )
+        monkeypatch.setattr(knowledge_base, "count_pdf_pages", counter)
+
+    return _set
+
+
+class TestCreditCheck:
+    async def test_single_upload_refused_with_402_and_nothing_left_behind(
+        self, upload_dir, enqueue, credits
+    ):
+        credits(remaining=20, pages=10)  # needs 30
+        db = _mock_db()
+        async with _client_for(db) as client:
+            response = await client.post(
+                "/knowledge-base/upload",
+                files={"file": ("a.pdf", PDF_A, "application/pdf")},
+                headers=AUTH_HEADERS,
+            )
+
+        assert response.status_code == 402
+        assert "precisa de 30 créditos, restam 20" in response.json()["detail"]
+        assert list(upload_dir.iterdir()) == []
+        db.add.assert_not_called()
+        enqueue.assert_not_awaited()
+
+    async def test_single_upload_accepted_when_it_fits(self, upload_dir, enqueue, credits):
+        credits(remaining=30, pages=10)
+        async with _client_for(_mock_db()) as client:
+            response = await client.post(
+                "/knowledge-base/upload",
+                files={"file": ("a.pdf", PDF_A, "application/pdf")},
+                headers=AUTH_HEADERS,
+            )
+
+        assert response.status_code == 200
+        enqueue.assert_awaited_once()
+
+    async def test_unreadable_pdf_is_accepted(self, upload_dir, enqueue, credits):
+        credits(remaining=0, pages=None)
+        async with _client_for(_mock_db()) as client:
+            response = await client.post(
+                "/knowledge-base/upload",
+                files={"file": ("a.pdf", PDF_A, "application/pdf")},
+                headers=AUTH_HEADERS,
+            )
+        assert response.status_code == 200
+
+    async def test_unknown_balance_is_accepted(self, upload_dir, enqueue, monkeypatch):
+        from ai_api.routes import knowledge_base
+
+        monkeypatch.setattr(knowledge_base, "count_pdf_pages", MagicMock(return_value=10_000))
+        async with _client_for(_mock_db()) as client:  # conftest: balance unreadable
+            response = await client.post(
+                "/knowledge-base/upload",
+                files={"file": ("a.pdf", PDF_A, "application/pdf")},
+                headers=AUTH_HEADERS,
+            )
+        assert response.status_code == 200
+
+    @pytest.mark.parametrize(
+        ("parser", "docling"), [("docling", False), ("docling", True), ("auto", True)]
+    )
+    async def test_not_checked_when_llamaparse_is_not_the_parser_that_runs(
+        self, upload_dir, enqueue, credits, llamaparse_parser, monkeypatch, parser, docling
+    ):
+        from ai_api import llama_credits
+
+        credits(remaining=0, pages=10_000)
+        llamaparse_parser["pdf_parser"] = parser
+        monkeypatch.setattr(llama_credits, "_docling_available", lambda: docling)
+        async with _client_for(_mock_db()) as client:
+            response = await client.post(
+                "/knowledge-base/upload",
+                files={"file": ("a.pdf", PDF_A, "application/pdf")},
+                headers=AUTH_HEADERS,
+            )
+        assert response.status_code == 200
+
+    async def test_batch_rejects_only_what_does_not_fit(self, upload_dir, enqueue, credits):
+        # 60 credits left; each 10-page file needs 30, the 3-page one 9.
+        credits(remaining=60, pages=[10, 10, 3])
+        files = [
+            ("files", ("a.pdf", b"%PDF-1.4 aaaa", "application/pdf")),
+            ("files", ("b.pdf", b"%PDF-1.4 bbbb", "application/pdf")),
+            ("files", ("c.pdf", b"%PDF-1.4 cccc", "application/pdf")),
+        ]
+        async with _client_for(_mock_db()) as client:
+            response = await client.post(
+                "/knowledge-base/upload/batch", files=files, headers=AUTH_HEADERS
+            )
+
+        body = response.json()
+        statuses = {r["filename"]: r["status"] for r in body["results"]}
+        # a (30) + b (30) uses all 60, so c (9) no longer fits
+        assert statuses == {"a.pdf": "accepted", "b.pdf": "accepted", "c.pdf": "rejected"}
+        rejected = next(r for r in body["results"] if r["filename"] == "c.pdf")
+        assert "Sem créditos do LlamaParse suficientes" in rejected["error"]
+        assert enqueue.await_count == 2
+        assert len(list(upload_dir.iterdir())) == 2  # the refused file is gone
+
+    async def test_batch_file_that_fails_to_queue_does_not_use_up_the_balance(
+        self, upload_dir, enqueue, credits
+    ):
+        # 30 credits left, each file needs 30: a's queueing fails, so b still fits.
+        credits(remaining=30, pages=[10, 10])
+        enqueue.side_effect = [RuntimeError("redis down"), None]
+        files = [
+            ("files", ("a.pdf", b"%PDF-1.4 aaaa", "application/pdf")),
+            ("files", ("b.pdf", b"%PDF-1.4 bbbb", "application/pdf")),
+        ]
+        async with _client_for(_mock_db()) as client:
+            response = await client.post(
+                "/knowledge-base/upload/batch", files=files, headers=AUTH_HEADERS
+            )
+
+        statuses = {r["filename"]: r["status"] for r in response.json()["results"]}
+        assert statuses == {"a.pdf": "rejected", "b.pdf": "accepted"}
 
 
 class TestRateLimitExemption:

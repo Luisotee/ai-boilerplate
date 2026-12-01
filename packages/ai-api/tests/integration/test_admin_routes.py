@@ -1153,7 +1153,31 @@ class TestConversationViewer:
                 "knowledge_base_documents": 2,
                 "open_bug_reports": 4,
                 "disabled_scheduled_tasks": 4,
+                "llama_credits": None,  # LlamaParse unused or balance unreadable
             }
+        finally:
+            _cleanup()
+
+    @patch("ai_api.main.init_db")
+    @patch("ai_api.main.get_arq_redis", new_callable=AsyncMock)
+    @patch("ai_api.main.cleanup_expired_documents")
+    async def test_overview_shows_llamaparse_credits_when_readable(self, *_):
+        mock_db = _make_mock_db()
+        mock_db.query.return_value.count.side_effect = [3, 10, 2]
+        mock_db.query.return_value.filter.return_value.count.return_value = 0
+        app = _app_with_db(mock_db)
+        credits = {
+            "remaining": 7516,
+            "reserve": 500,
+            "resets_at": "2026-12-25T15:00:00Z",
+            "tier": "cost_effective",
+        }
+        try:
+            with patch("ai_api.routes.admin.credits_overview", AsyncMock(return_value=credits)):
+                async with _client(app) as client:
+                    resp = await client.get("/admin/overview", headers=AUTH_HEADERS)
+            assert resp.status_code == 200
+            assert resp.json()["llama_credits"] == credits
         finally:
             _cleanup()
 

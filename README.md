@@ -335,6 +335,8 @@ pnpm format          # Format all code
 | `KB_MAX_PDF_RETRIES` / `KB_RETRY_BASE_DELAY_SECONDS` | PDF job retries (default `3`) and backoff base (default `30` → 30s, 120s, 480s) |
 | `PDF_PARSER` | `auto` (default), `llamaparse`, or `docling` |
 | `LLAMAPARSE_TIER` | `cost_effective` (default), `fast`, `agentic`, or `agentic_plus` |
+| `LLAMA_CREDITS_RESERVE` | Credits KB uploads may not take the LlamaParse balance below (default `0`). The balance is read live from LlamaCloud (shared by every bot on the key; unreadable = check skipped); a KB PDF that does not fit is refused (HTTP 402) or held in the worker, chat PDFs are never checked. Only when LlamaParse is the parser that will run. Hot via `PATCH /admin/settings` |
+| `KB_CREDIT_HOLD_MINUTES` | Minutes a held KB PDF waits before the worker checks the credits again (default `30`) |
 | `DATABASE_URL` | PostgreSQL connection string |
 | `REDIS_URL` | Redis connection string |
 | `AI_API_URL` | AI API endpoint for WhatsApp client |

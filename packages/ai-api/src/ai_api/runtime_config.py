@@ -236,6 +236,14 @@ REGISTRY: tuple[SettingSpec, ...] = (
         "Per-parse LlamaParse timeout (must stay below kb_processing_timeout_seconds).",
     ),
     SettingSpec(
+        "llama_credits_reserve",
+        "int",
+        True,
+        "knowledge_base",
+        "LlamaParse credits KB uploads may not take the balance below; the last ones "
+        "stay for chat PDFs and sibling bots (0 = only refuse what does not fit).",
+    ),
+    SettingSpec(
         "conversation_pdf_ttl_hours",
         "int",
         True,
