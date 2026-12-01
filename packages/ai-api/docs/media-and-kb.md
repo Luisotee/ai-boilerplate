@@ -64,6 +64,17 @@ SELECT to_tsvector('kb_stem', 'licitação licitações não') || to_tsvector('k
 
 LlamaParse (cloud, primary) via the `llama-cloud` SDK, with an **optional** Docling fallback behind the `[docling]` extra. `PDF_PARSER` is `auto` | `llamaparse` | `docling`. In `auto` mode LlamaParse runs when `LLAMA_CLOUD_API_KEY` is set and falls back to Docling on any parser error *if* the extra is installed.
 
+### LlamaParse credit check (KB uploads only)
+
+`llama_credits.py` reads the organization's credits live (`GET /api/v1/organizations`, then `/organizations/{id}/usage`, summing `remaining_balance` over the credit lists under `usage`; cached 60 s, 5 s timeout, US endpoint like the parser; one pool for every bot using the key). Any error or odd answer means unknown: the check is skipped, logged once (fail-open), and a real LlamaParse 402 stays the backstop. A KB PDF needs `pages x credits per page` (`LLAMAPARSE_TIER`: 1 / 3 / 10 / 45), with `LLAMA_CREDITS_RESERVE` (hot) kept free; pages are counted locally with `pypdf`.
+
+- **When it applies**: only if LlamaParse is the parser that will run: `PDF_PARSER=llamaparse`, or `auto` with a key and **no** Docling installed. `docling`, or `auto` with Docling (a LlamaParse 402 falls back to it), never refuse or hold a PDF.
+- **Upload** (`/knowledge-base/upload`, batch): a PDF that does not fit is refused before any row exists: HTTP 402 with a pt-BR message (batch: that file `rejected`, and files accepted earlier in the batch count against the balance).
+- **Worker**: a KB job is checked again before the parse (`streams/pdf_consumer.py` `hold_for_credits`). Too few credits: nothing is parsed, the chunks stay, the row stays `queued` with "Aguardando créditos do LlamaParse…", and the job is parked for `KB_CREDIT_HOLD_MINUTES` (30) without using a retry, bug report or ❌. It waits until the credits fit. Chat PDFs are never checked.
+- **Old chunks** of a re-parsed document are deleted only after the new parse succeeded, so a LlamaParse 402 (never retried) leaves them.
+- Two jobs checked at the same moment each see the full balance, so the last one can still hit a real 402; it then fails without touching chunks.
+- The dashboard shows it: `GET /admin/overview` → `llama_credits` (`docs/admin-api.md`).
+
 ## Speech-to-text
 
 Groq Whisper (cloud, primary) plus an **optional** self-hosted Whisper server (speaches by default; any OpenAI-compatible endpoint works). `STT_PROVIDER` is `auto` | `groq` | `whisper`. In `auto` mode: with `GROQ_API_KEY` set, Groq runs and falls back to self-hosted on recoverable errors when `WHISPER_BASE_URL` is also set; with only `WHISPER_BASE_URL`, self-hosted runs alone; with neither, `/transcribe` returns 503. Start the self-hosted container with `docker compose --profile whisper up -d`.

@@ -380,7 +380,8 @@ async def process_pdf_document(
     caller can decide whether to retry (see ``is_retriable_error``).
 
     Re-running it for the same document is safe: chunks left by an earlier
-    attempt are deleted before the new ones are stored.
+    attempt are deleted once the new parse succeeded, just before the new ones
+    are stored (a failed parse leaves them).
 
     Returns:
         The document's final status (``completed`` / ``partial`` / ``failed``),
@@ -435,11 +436,6 @@ async def _process_pdf_document_impl(
             logger.error(f"Document {document_id} not found in database")
             return None
 
-        # A retry (or a job reclaimed from a crashed worker) may find chunks
-        # stored by an earlier attempt — drop them so they aren't duplicated.
-        db.query(KnowledgeBaseChunk).filter_by(document_id=document_id).delete(
-            synchronize_session=False
-        )
         document.status = "processing"
         document.error_message = None  # a retry must not keep an earlier attempt's error
         db.commit()
@@ -484,6 +480,15 @@ async def _process_pdf_document_impl(
 
         if not chunks:
             raise ValueError("Chunker produced no valid chunks")
+
+        # A retry (or a job reclaimed from a crashed worker) may find chunks stored
+        # by an earlier attempt. Drop them only now, with a fresh parse in hand:
+        # deleting before the parse left a document with 0 chunks whenever the
+        # parser refused it (LlamaParse 402, outage).
+        db.query(KnowledgeBaseChunk).filter_by(document_id=document_id).delete(
+            synchronize_session=False
+        )
+        db.commit()
 
         # Step 5: Generate embeddings with batch timeout
         logger.info("Generating embeddings and storing chunks...")

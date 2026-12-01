@@ -240,6 +240,11 @@ class Settings(BaseSettings):
     llama_cloud_api_key: str | None = None
     llamaparse_tier: Literal["fast", "cost_effective", "agentic", "agentic_plus"] = "cost_effective"
     llamaparse_timeout_seconds: int = 240
+    # Credits KB uploads may not take the LlamaCloud balance below (0 = only refuse a PDF
+    # that does not fit). Applies only when LlamaParse is the parser that will run.
+    llama_credits_reserve: int = Field(0, ge=0)
+    # Minutes a KB PDF waits, unparsed, for LlamaParse credits before the worker re-checks
+    kb_credit_hold_minutes: int = Field(30, ge=1)
 
     # Conversation-scoped documents
     conversation_pdf_ttl_hours: int = 24

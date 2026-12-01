@@ -55,3 +55,39 @@ def no_process_heartbeats():
     heartbeats unless a test patches ``ai_api.routes.admin.read_processes``."""
     with patch("ai_api.routes.admin.read_processes", AsyncMock(return_value=[])):
         yield
+
+
+@pytest.fixture(autouse=True)
+def no_llama_credit_reads():
+    """No network in tests: the LlamaCloud balance reads as unknown (check
+    skipped, fail-open) unless a test patches ``ai_api.llama_credits._fetch_balance``."""
+    from ai_api import llama_credits
+
+    llama_credits.reset_cache()
+    with patch("ai_api.llama_credits._fetch_balance", AsyncMock(return_value=None)):
+        yield
+    llama_credits.reset_cache()
+
+
+@pytest.fixture
+def llamaparse_parser(monkeypatch):
+    """LlamaParse is the parser that will run (``PDF_PARSER=llamaparse`` + a key), so
+    the KB credit check applies. Returns the dict of runtime-setting overrides it
+    reads (``llama_credits_reserve``, ``llamaparse_tier``), defaults 0 and ``cost_effective``."""
+    from ai_api.config import settings
+    from ai_api.runtime_config import runtime_config
+
+    values = {
+        "pdf_parser": "llamaparse",
+        "llama_credits_reserve": 0,
+        "llamaparse_tier": "cost_effective",
+    }
+    # Patch the class, not the instance: undoing an instance patch would leave the
+    # bound method behind as an instance attribute and shadow later class patches.
+    cls = type(runtime_config)
+    real_get = cls.get
+    monkeypatch.setattr(settings, "llama_cloud_api_key", "llx-test")
+    monkeypatch.setattr(
+        cls, "get", lambda self, key: values[key] if key in values else real_get(self, key)
+    )
+    return values

@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import llama_cloud
 import pytest
 import tiktoken
 from pydantic import ValidationError
@@ -19,6 +20,7 @@ from ai_api.processing import (
     _parse_pdf_with_llamaparse,
     document_title,
     embedding_text,
+    is_retriable_error,
     process_pdf_document,
 )
 
@@ -666,6 +668,58 @@ class TestProcessPdfDocumentRetrySupport:
         session.query.return_value.filter_by.return_value.delete.assert_called_once_with(
             synchronize_session=False
         )
+
+    @pytest.mark.asyncio
+    async def test_chunks_are_replaced_only_after_a_successful_parse(
+        self, monkeypatch, tmp_path, fake_doc
+    ):
+        """The delete must not come before the parse: LlamaParse refusing the PDF
+        (402 out of credits) used to leave the document with 0 chunks."""
+        pdf = tmp_path / "x.pdf"
+        pdf.write_bytes(b"%PDF-stub")
+        session = _build_session_mock(fake_doc)
+        monkeypatch.setattr(processing, "SessionLocal", lambda: session)
+        order: list[str] = []
+
+        async def parse(_path):
+            order.append("parse")
+            return [(1, "hello world")], {"parser": "llamaparse"}
+
+        session.query.return_value.filter_by.return_value.delete.side_effect = (
+            lambda **_kw: order.append("delete")
+        )
+        monkeypatch.setattr(processing, "_parse_pdf", parse)
+        embedder = MagicMock()
+        embedder.generate = AsyncMock(return_value=[0.1] * 8)
+        monkeypatch.setattr(processing, "create_embedding_service", lambda _key: embedder)
+
+        await process_pdf_document("doc-id", str(pdf), raise_on_failure=True)
+
+        assert order == ["parse", "delete"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [402, 503])
+    async def test_a_failed_parse_leaves_the_existing_chunks(
+        self, monkeypatch, tmp_path, fake_doc, status
+    ):
+        pdf = tmp_path / "x.pdf"
+        pdf.write_bytes(b"%PDF-stub")
+        session = _build_session_mock(fake_doc, chunks_after=5)
+        monkeypatch.setattr(processing, "SessionLocal", lambda: session)
+        request = httpx.Request("POST", "https://api.cloud.llamaindex.ai/x")
+        error = llama_cloud.APIStatusError(
+            "exceeded the maximum number of credits",
+            response=httpx.Response(status, request=request),
+            body=None,
+        )
+        monkeypatch.setattr(processing, "_parse_pdf", AsyncMock(side_effect=error))
+
+        with pytest.raises(llama_cloud.APIStatusError):
+            await process_pdf_document("doc-id", str(pdf), raise_on_failure=True)
+
+        session.query.return_value.filter_by.return_value.delete.assert_not_called()
+        assert fake_doc.status == "partial"  # the kept chunks are what makes it partial
+        assert is_retriable_error(error) is (status == 503)  # a 402 never retries
 
     @pytest.mark.asyncio
     async def test_raise_on_failure_reraises_after_recording(self, monkeypatch, tmp_path, fake_doc):

@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import uuid
 from pathlib import Path
@@ -10,6 +11,7 @@ from ..config import settings
 from ..database import get_db
 from ..deps import UPLOAD_DIR, limiter
 from ..kb_models import KnowledgeBaseDocument
+from ..llama_credits import check_kb_credits, count_pdf_pages
 from ..logger import logger
 from ..queue.connection import get_redis_client
 from ..schemas import BatchUploadResponse, FileUploadResult, UploadPDFResponse
@@ -95,6 +97,9 @@ async def upload_pdf(
 
     **Errors:**
     - `409`: identical content (SHA-256) is already in the knowledge base
+    - `402`: LlamaParse has too few credits left to parse it (`LLAMA_CREDITS_RESERVE` kept
+      free), with a pt-BR explanation. Only when LlamaParse is the parser that will run
+      and the balance is readable; neither a 402 nor a 409 leaves a row or a file behind
     """
     logger.info(f"Received PDF upload: {file.filename}")
 
@@ -157,6 +162,14 @@ async def upload_pdf(
                 f"(ID: {existing.id}, status: {existing.status})"
             ),
         )
+
+    # Refuse a PDF LlamaParse has too few credits left to parse (fail-open when the
+    # pages or the balance are unknown). Nothing is stored for a refusal.
+    verdict = await check_kb_credits(await asyncio.to_thread(count_pdf_pages, file_path))
+    if not verdict.ok:
+        file_path.unlink(missing_ok=True)
+        logger.warning(f"Refused KB upload {file.filename}: {verdict.detail_pt}")
+        raise HTTPException(status_code=402, detail=verdict.message_pt)
 
     # Create database record
     try:
@@ -221,7 +234,8 @@ async def upload_pdf_batch(
 
     Each file is validated independently. Valid files are saved and queued on the
     `stream:pdf_processing` Redis Stream for the stream worker, while invalid
-    files are rejected with error details.
+    files (including those the LlamaParse credits cannot cover, see `POST
+    /knowledge-base/upload` 402) are rejected with error details.
 
     **Request:**
     - `files`: Multiple PDF files (multipart/form-data)
@@ -325,6 +339,7 @@ async def upload_pdf_batch(
     rejected_count = 0
 
     batch_hashes: dict[str, str] = {}  # sha256 -> filename, for intra-batch dedup
+    batch_needed = 0  # LlamaParse credits the files accepted so far will spend
 
     for validation in file_validations:
         filename = validation["filename"]
@@ -366,6 +381,22 @@ async def upload_pdf_batch(
                 rejected_count += 1
                 logger.info(f"Rejected duplicate: {filename} - {duplicate_error}")
                 continue
+
+            # Same credit check as the single upload; what this batch already
+            # accepted is not billed yet, so it counts against the balance.
+            verdict = await check_kb_credits(
+                await asyncio.to_thread(count_pdf_pages, file_path), already_needed=batch_needed
+            )
+            if not verdict.ok:
+                file_path.unlink(missing_ok=True)
+                results.append(
+                    FileUploadResult(filename=filename, status="rejected", error=verdict.message_pt)
+                )
+                rejected_count += 1
+                logger.warning(f"Rejected {filename}: {verdict.detail_pt}")
+                continue
+            batch_needed += verdict.needed or 0
+
             batch_hashes[file_hash] = filename
 
             # Create database record
