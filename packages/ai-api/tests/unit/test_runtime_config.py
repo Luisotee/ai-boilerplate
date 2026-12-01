@@ -129,3 +129,19 @@ def test_coerce_bool_requires_bool():
     assert coerce_value(spec, False) is False
     with pytest.raises(ValueError):
         coerce_value(spec, 1)
+
+
+def test_chat_pdf_standin_settings_are_hot_with_the_documented_defaults():
+    from ai_api.config import settings
+
+    expected = {
+        "chat_pdf_standin_enabled": True,
+        "chat_pdf_llamaparse_max_pages": 30,
+        "chat_pdf_llamaparse_max_mb": 20,
+        "chat_pdf_standin_max_pages": 100,
+        "chat_pdf_standin_max_chars": 400_000,
+    }
+    for key, default in expected.items():
+        spec = REGISTRY_BY_KEY[key]
+        assert spec.hot is True and spec.secret is False
+        assert getattr(settings, key) == default

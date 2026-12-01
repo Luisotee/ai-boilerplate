@@ -8,6 +8,7 @@ tiktoken, embedding generation, and storage in the database.
 
 import asyncio
 import importlib.util
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -22,10 +23,28 @@ from .database import SessionLocal
 from .embeddings import EMBED_BATCH_SIZE, create_embedding_service
 from .kb_models import KB_EMBEDDING_FORMAT, KnowledgeBaseChunk, KnowledgeBaseDocument
 from .logger import logger
+from .pdf_standin import NoTextLayerError, StandinError, extract_text_pages, pdf_page_count
 from .runtime_config import runtime_config
 
 # (page_number, markdown_text) — the intermediate representation both parsers emit.
 PageContent = tuple[int, str]
+
+
+SCANNED_PDF_NOTICE = (
+    "I couldn't read the PDF '{filename}': it looks like a scanned document with no "
+    "selectable text. If you can, send a version with text (not scanned) or a shorter excerpt."
+)
+
+
+class ScannedPDFError(Exception):
+    """A chat PDF read by the local stand-in has no text layer (a scan). Never
+    retried (`is_retriable_error` is False for it); the user gets `notice` instead
+    of the bare ❌, and it is not a bug worth a report."""
+
+    def __init__(self, filename: str | None = None):
+        super().__init__("PDF has no selectable text (scanned document)")
+        self.notice = SCANNED_PDF_NOTICE.format(filename=filename or "PDF")
+
 
 # Regex for markdown headings (ATX style): `# Heading`, `## Subheading`, etc.
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$", re.MULTILINE)
@@ -205,27 +224,161 @@ async def _parse_pdf_with_docling(file_path: str) -> list[PageContent]:
     )
 
 
-async def _parse_pdf(file_path: str) -> tuple[list[PageContent], dict]:
+def _standin_reason_for(error: BaseException) -> str | None:
+    """Why a failed LlamaParse call lets a chat PDF fall back to the local reader,
+    or None when it must fail as before: out of credits (402), or what
+    `is_retriable_error` would retry (408/429/5xx, timeouts, connection)."""
+    try:
+        from llama_cloud import APIStatusError
+    except ImportError:  # pragma: no cover - llama-cloud is a hard dependency
+        APIStatusError = None  # noqa: N806
+    if APIStatusError is not None and isinstance(error, APIStatusError):
+        if error.status_code == 402:
+            return "llamaparse_no_credits"
+    return "llamaparse_failed" if is_retriable_error(error) else None
+
+
+async def _parse_pdf_with_standin(
+    file_path: str, reason: str, total_pages: int | None
+) -> tuple[list[PageContent], dict]:
+    """Read the first pages of a chat PDF with the local pdftotext reader.
+
+    Raises:
+        NoTextLayerError: a scan. StandinError: the reader failed.
+    """
+    if total_pages is None:
+        total_pages = await pdf_page_count(file_path)
+    result = await extract_text_pages(
+        file_path,
+        max_pages=int(runtime_config.get("chat_pdf_standin_max_pages")),
+        max_chars=int(runtime_config.get("chat_pdf_standin_max_chars")),
+        total_pages=total_pages,
+    )
+    metadata = {
+        "parser": "pdftotext",
+        "parser_mode": "standin",
+        "fallback_reason": reason,
+        "page_count": result.page_count,
+        "total_pages": result.total_pages,
+        "truncated": result.truncated,
+    }
+    logger.info(
+        f"[standin] Read {result.page_count}/{result.total_pages or '?'} pages "
+        f"({result.chars} chars, truncated={result.truncated}) of {file_path}: {reason}"
+    )
+    return result.pages, metadata
+
+
+async def _too_big_for_llamaparse(file_path: str) -> tuple[str | None, int | None]:
+    """(reason, page count): "size_limit" / "page_limit" when a chat PDF is over
+    the LlamaParse caps, so it is never uploaded (no credits spent). The page
+    count is None when it was not needed or pdfinfo could not tell (then only
+    the size decides)."""
+    max_bytes = int(runtime_config.get("chat_pdf_llamaparse_max_mb")) * 1024 * 1024
+    if os.path.getsize(file_path) > max_bytes:
+        return "size_limit", None
+    pages = await pdf_page_count(file_path)
+    if pages is not None and pages > int(runtime_config.get("chat_pdf_llamaparse_max_pages")):
+        return "page_limit", pages
+    return None, pages
+
+
+async def _parse_pdf(
+    file_path: str, *, standin_allowed: bool = False, filename: str | None = None
+) -> tuple[list[PageContent], dict]:
     """
     Dispatch PDF parsing based on `settings.pdf_parser`.
 
+    ``standin_allowed`` is True for a CHAT PDF only (never a KB document, never
+    when disabled): then, where LlamaParse is the parser that would run, the
+    local pdftotext reader takes over when the PDF is too big for LlamaParse
+    (checked before any credit is spent), when there is no LlamaParse key, or
+    when LlamaParse fails recoverably (402, 408/429/5xx, timeout, connection).
+    Docling's paths are untouched: ``PDF_PARSER=docling`` and auto's Docling
+    fallback behave as ever.
+
+    A stand-in failure after a LlamaParse failure re-raises that failure, so the
+    queue's retry stays the fallback of the fallback. A scan after a *retriable*
+    LlamaParse failure does the same (LlamaParse reads scans, so a retry may
+    work); after a 402 or a too-big PDF nothing will, so it is a ScannedPDFError.
+
     Returns:
         Tuple of (pages, metadata). Metadata includes `parser` (the one that
-        actually succeeded) and `processing_date`.
+        actually succeeded); the stand-in adds `parser_mode`, `fallback_reason`,
+        `total_pages`, `truncated` and its own `page_count`.
     """
     choice = runtime_config.get("pdf_parser")
     has_key = bool(settings.llama_cloud_api_key)
+    docling_ready = _docling_available()
 
-    async def _run_llamaparse() -> tuple[list[PageContent], dict]:
+    async def _run_llamaparse(
+        timeout: float | None = None,
+    ) -> tuple[list[PageContent], dict]:
         pages = await asyncio.wait_for(
             _parse_pdf_with_llamaparse(file_path),
-            timeout=runtime_config.get("llamaparse_timeout_seconds"),
+            timeout=timeout or runtime_config.get("llamaparse_timeout_seconds"),
         )
         return pages, {"parser": "llamaparse"}
 
     async def _run_docling() -> tuple[list[PageContent], dict]:
         pages = await _parse_pdf_with_docling(file_path)
         return pages, {"parser": "docling"}
+
+    async def _docling_fallback(llama_err: BaseException) -> tuple[list[PageContent], dict]:
+        if docling_ready:
+            logger.warning("LlamaParse failed; falling back to Docling.", exc_info=True)
+            try:
+                return await _run_docling()
+            except Exception as docling_err:
+                raise docling_err from llama_err
+        logger.error("LlamaParse failed and Docling extra is not installed.", exc_info=True)
+        raise llama_err
+
+    # Does LlamaParse (rather than Docling) decide this PDF? Then the stand-in may.
+    llamaparse_decides = choice == "llamaparse" or (
+        choice == "auto" and (has_key or not docling_ready)
+    )
+    if standin_allowed and llamaparse_decides:
+        reason, total_pages = await _too_big_for_llamaparse(file_path)
+        if has_key and reason is None:
+            try:
+                # Leaves the rest of the document's budget to the stand-in and embeddings.
+                return await _run_llamaparse(
+                    min(
+                        runtime_config.get("llamaparse_timeout_seconds"),
+                        max(30, settings.kb_processing_timeout_seconds // 2),
+                    )
+                )
+            except Exception as llamaparse_error:
+                if choice == "auto" and docling_ready:
+                    # Docling's own fallback, as without the stand-in.
+                    if not isinstance(llamaparse_error, _RECOVERABLE_PARSER_ERRORS):
+                        raise
+                    return await _docling_fallback(llamaparse_error)
+                reason = _standin_reason_for(llamaparse_error)
+                if reason is None:
+                    raise
+                logger.warning(
+                    f"[standin] LlamaParse failed ({type(llamaparse_error).__name__}); "
+                    f"reading {file_path} locally: {reason}"
+                )
+                try:
+                    return await _parse_pdf_with_standin(file_path, reason, total_pages)
+                except NoTextLayerError:
+                    if reason == "llamaparse_no_credits":
+                        raise ScannedPDFError(filename) from None
+                    raise llamaparse_error from None
+                except StandinError:
+                    logger.warning("[standin] The local reader failed too", exc_info=True)
+                    raise llamaparse_error from None
+        try:
+            return await _parse_pdf_with_standin(
+                file_path, reason or "no_llamaparse_key", total_pages
+            )
+        except NoTextLayerError:
+            raise ScannedPDFError(filename) from None
+        except StandinError as e:
+            raise ValueError(f"Could not read the PDF locally: {e}") from e
 
     if choice == "llamaparse":
         return await _run_llamaparse()
@@ -238,17 +391,10 @@ async def _parse_pdf(file_path: str) -> tuple[list[PageContent], dict]:
         try:
             return await _run_llamaparse()
         except _RECOVERABLE_PARSER_ERRORS as llama_err:
-            if _docling_available():
-                logger.warning("LlamaParse failed; falling back to Docling.", exc_info=True)
-                try:
-                    return await _run_docling()
-                except Exception as docling_err:
-                    raise docling_err from llama_err
-            logger.error("LlamaParse failed and Docling extra is not installed.", exc_info=True)
-            raise
+            return await _docling_fallback(llama_err)
 
     # auto + no key
-    if _docling_available():
+    if docling_ready:
         logger.info("No LLAMA_CLOUD_API_KEY set — using Docling fallback.")
         return await _run_docling()
 
@@ -448,10 +594,21 @@ async def _process_pdf_document_impl(
         if not Path(file_path).exists():
             raise FileNotFoundError(f"PDF file not found: {file_path}")
 
-        # Step 1: Parse PDF (LlamaParse primary, Docling fallback)
-        logger.info(f"Parsing PDF (mode: {settings.pdf_parser}): {file_path}")
+        # A chat PDF (never a KB document) may be read by the local stand-in
+        standin_allowed = document.is_conversation_scoped is True and bool(
+            runtime_config.get("chat_pdf_standin_enabled")
+        )
+
+        # Step 1: Parse PDF (LlamaParse primary, Docling fallback; chat PDFs
+        # LlamaParse cannot read go to the local stand-in)
+        logger.info(
+            f"Parsing PDF (mode: {settings.pdf_parser}, stand-in allowed: {standin_allowed}): "
+            f"{file_path}"
+        )
         try:
-            pages, parser_metadata = await _parse_pdf(file_path)
+            pages, parser_metadata = await _parse_pdf(
+                file_path, standin_allowed=standin_allowed, filename=document.original_filename
+            )
         except TimeoutError:
             raise ValueError(
                 "PDF parsing timeout. PDF may be corrupt, too large, or the parser is unreachable."
@@ -465,7 +622,7 @@ async def _process_pdf_document_impl(
         # Step 2: Record metadata
         metadata = {
             "page_count": len(pages),
-            "parser": parser_metadata["parser"],
+            **parser_metadata,
             "processing_date": datetime.now(UTC).isoformat(),
         }
         document.doc_metadata = metadata
@@ -479,7 +636,11 @@ async def _process_pdf_document_impl(
 
         # Step 4: Chunk pages with tiktoken
         logger.info(f"Chunking document by page (max_tokens: {settings.kb_max_chunk_tokens})")
-        chunks = _chunk_pages_tiktoken(pages, settings.kb_max_chunk_tokens, encoder)
+        # Off the event loop: a stand-in reading can be 400k characters, and the
+        # worker's other consumers and heartbeat share this loop.
+        chunks = await asyncio.to_thread(
+            _chunk_pages_tiktoken, pages, settings.kb_max_chunk_tokens, encoder
+        )
         logger.info(f"Generated {len(chunks)} chunks from document")
 
         if not chunks:

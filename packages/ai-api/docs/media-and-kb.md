@@ -64,6 +64,20 @@ SELECT to_tsvector('kb_stem', 'licitação licitações não') || to_tsvector('k
 
 LlamaParse (cloud, primary) via the `llama-cloud` SDK, with an **optional** Docling fallback behind the `[docling]` extra. `PDF_PARSER` is `auto` | `llamaparse` | `docling`. In `auto` mode LlamaParse runs when `LLAMA_CLOUD_API_KEY` is set and falls back to Docling on any parser error *if* the extra is installed.
 
+### Chat PDFs: the pdftotext stand-in
+
+A **chat** PDF (`is_conversation_scoped`; never a knowledge-base upload) can be read by a local `pdftotext`/`pdfinfo` (poppler-utils, always in the image) stand-in, `pdf_standin.py`, when LlamaParse is the parser that would run (`llamaparse`, or `auto` with a key, or `auto` with no key and no Docling). `PDF_PARSER=docling` and the `auto` Docling fallback are untouched. It is used when:
+
+- the PDF is over `CHAT_PDF_LLAMAPARSE_MAX_PAGES` (30) pages or `CHAT_PDF_LLAMAPARSE_MAX_MB` (20) MB (LlamaParse is not called at all);
+- LlamaParse fails recoverably (HTTP 402 no credits, 408/429/5xx, timeout, transport error), and Docling is not the fallback;
+- there is no LlamaParse key and no Docling.
+
+It reads at most `CHAT_PDF_STANDIN_MAX_PAGES` (100) pages and `CHAT_PDF_STANDIN_MAX_CHARS` (400,000 chars), in a child process capped by `ulimit -v/-t`, a wall-clock timeout and a stdout byte cap, one parse at a time per worker. `CHAT_PDF_STANDIN_ENABLED=false` turns it off. All five settings are hot (`PATCH /admin/settings`).
+
+- **Scans**: a PDF with no text layer fails clearly (`ScannedPDFError`): no retry, no bug report, and the user gets a reply saying the PDF is scanned (no Gemini fallback). A transient LlamaParse error on a scan keeps the queue retry, because LlamaParse OCRs scans.
+- **Approximate reading**: the document gets `doc_metadata.parser_mode = "standin"` (plus `fallback_reason`, `truncated`, `total_pages`), and `search_knowledge_base` adds a caveat under the document line so the model says tables, figures and scans may be missing.
+- **Size cap**: a chat PDF over `CHAT_PDF_MAX_MB` (20) is refused by each client with a reply, and by `POST /chat/enqueue` with 413.
+
 ## Speech-to-text
 
 Groq Whisper (cloud, primary) plus an **optional** self-hosted Whisper server (speaches by default; any OpenAI-compatible endpoint works). `STT_PROVIDER` is `auto` | `groq` | `whisper`. In `auto` mode: with `GROQ_API_KEY` set, Groq runs and falls back to self-hosted on recoverable errors when `WHISPER_BASE_URL` is also set; with only `WHISPER_BASE_URL`, self-hosted runs alone; with neither, `/transcribe` returns 503. Start the self-hosted container with `docker compose --profile whisper up -d`.

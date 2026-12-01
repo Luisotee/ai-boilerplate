@@ -12,6 +12,7 @@ import { extractAndTranscribeVoice } from './handlers/voice.js';
 import { extractPhotoData, type PhotoExtraction } from './handlers/photo.js';
 import { collectAlbumItem } from './utils/album-buffer.js';
 import { extractDocumentData } from './handlers/document.js';
+import { chatPdfTooLargeText } from './utils/chat-pdf.js';
 import { handleSharedContact, offerPhoneLink } from './handlers/link-prompt.js';
 import { logger } from './logger.js';
 import * as telegramApi from './services/telegram-api.js';
@@ -324,6 +325,9 @@ export function registerUpdateHandlers(): void {
         await ctx.reply(
           "Sorry, that PDF is larger than Telegram's 20 MB bot download limit. Please send a smaller file."
         );
+        break;
+      case 'over-chat-limit':
+        await ctx.reply(chatPdfTooLargeText());
         break;
       case 'download-error':
         await ctx.reply("Sorry, I couldn't download that file. Please try again.");

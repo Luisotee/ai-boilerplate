@@ -315,6 +315,27 @@ async def search_knowledge_base(
     return results
 
 
+def standin_caveat(metadata: dict | None) -> str | None:
+    """The warning for the model when a document was read by the local stand-in
+    parser (`doc_metadata.parser_mode == "standin"`, chat PDFs only), else None."""
+    if not isinstance(metadata, dict) or metadata.get("parser_mode") != "standin":
+        return None
+    read = metadata.get("page_count")
+    total = metadata.get("total_pages")
+    scope = (
+        f"only the first {read} of {total} pages were read"
+        if metadata.get("truncated") and read and total
+        else "only the first pages were read"
+        if metadata.get("truncated")
+        else "all pages were read"
+    )
+    return (
+        f"⚠️ This document was read with a basic text-only extractor ({scope}): tables, "
+        "figures and scanned pages may be missing or garbled. Say so in your answer, "
+        "and do not claim the document lacks something it may simply not have extracted."
+    )
+
+
 def format_knowledge_base_results(results: list[dict]) -> str:
     """
     Format knowledge base chunks with source citations for agent consumption.
@@ -378,8 +399,11 @@ def format_knowledge_base_results(results: list[dict]) -> str:
         snippet_lines = [
             f"=== Source {i} ({label}) ===",
             f"📄 Document: {source}",
-            "",
         ]
+        caveat = standin_caveat(doc.get("metadata"))
+        if caveat:
+            snippet_lines.append(caveat)
+        snippet_lines.append("")
 
         # Add section heading if available
         if chunk["heading"]:

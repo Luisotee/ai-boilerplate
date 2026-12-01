@@ -196,6 +196,18 @@ class Settings(BaseSettings):
     kb_upload_dir: str = "/tmp/knowledge_base"
     kb_max_file_size_mb: int = 50
     kb_max_batch_size_mb: int = 500
+    # Chat PDFs (conversation-scoped only; the KB never uses these). Largest PDF
+    # a chat may send, in MB: the chat clients read it too (CHAT_PDF_MAX_MB) and
+    # refuse a bigger file before sending it, the AI API refuses it again. Lower
+    # than KB_MAX_FILE_SIZE_MB because the file travels as base64 JSON.
+    chat_pdf_max_mb: int = Field(20, ge=1)
+    # Stand-in parser (pdftotext, no credits) for chat PDFs LlamaParse cannot or
+    # should not read; the five below are hot (runtime_config REGISTRY).
+    chat_pdf_standin_enabled: bool = True
+    chat_pdf_llamaparse_max_pages: int = Field(30, ge=1)
+    chat_pdf_llamaparse_max_mb: int = Field(20, ge=1)
+    chat_pdf_standin_max_pages: int = Field(100, ge=1)
+    chat_pdf_standin_max_chars: int = Field(400_000, ge=1000)
     kb_search_limit: int = 5
     kb_similarity_threshold: float = 0.7
     kb_max_chunk_tokens: int = 512

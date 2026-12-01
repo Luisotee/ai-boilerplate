@@ -22,7 +22,8 @@ Semantics:
   are copied to ``stream:pdf_processing:dead`` with the reason.
 - **Chat PDFs**: the user's message gets a ✅ reaction when the document is
   searchable, ❌ when it permanently failed (the ⏳ was sent when the chat job
-  enqueued it).
+  enqueued it). A scanned PDF (``processing.ScannedPDFError``) also gets a reply
+  saying why, and no bug report.
 
 Parsing itself is ``processing.process_pdf_document`` — the same parser
 selection (``PDF_PARSER``, LlamaParse → Docling fallback) and timeouts as before.
@@ -35,10 +36,10 @@ import httpx
 from redis.asyncio import Redis
 
 from ..config import get_whatsapp_api_key, get_whatsapp_client_url, settings
-from ..database import SessionLocal
+from ..database import SessionLocal, find_user, save_message
 from ..kb_models import KnowledgeBaseDocument
 from ..logger import logger
-from ..processing import is_retriable_error, process_pdf_document
+from ..processing import ScannedPDFError, is_retriable_error, process_pdf_document
 from ..services.bug_reports import normalize_message, record_auto_report
 from ..whatsapp import create_whatsapp_client
 from .manager import (
@@ -109,6 +110,45 @@ async def _send_reaction(fields: dict[str, str], emoji: str) -> None:
         logger.warning(f"[PDF] Failed to send {emoji} reaction", exc_info=True)
 
 
+def _save_notice_sync(whatsapp_jid: str, text: str) -> None:
+    """Save a notice sent to the user in the chat history (synchronous; call via
+    ``asyncio.to_thread``), so the model knows what the user was told."""
+    db = SessionLocal()
+    try:
+        user = find_user(db, whatsapp_jid)
+        if user:
+            save_message(db, whatsapp_jid, "assistant", text, user.conversation_type)
+    except Exception:
+        logger.warning("[PDF] Failed to save the notice in the history", exc_info=True)
+        db.rollback()
+    finally:
+        db.close()
+
+
+async def _send_notice(fields: dict[str, str], text: str) -> None:
+    """Tell the chat user why their PDF was not read: a reply quoting their
+    message, saved in the history. A no-op for KB uploads (no chat)."""
+    whatsapp_jid = fields.get("whatsapp_jid")
+    if not whatsapp_jid:
+        return
+
+    client_id = fields.get("client_id")
+    try:
+        async with httpx.AsyncClient(timeout=settings.whatsapp_client_timeout) as http_client:
+            wa_client = create_whatsapp_client(
+                http_client=http_client,
+                base_url=get_whatsapp_client_url(client_id),
+                api_key=get_whatsapp_api_key(client_id),
+            )
+            await wa_client.send_text(
+                whatsapp_jid, text, quoted_message_id=fields.get("whatsapp_message_id")
+            )
+    except Exception:
+        logger.warning("[PDF] Failed to send the PDF notice", exc_info=True)
+        return
+    await asyncio.to_thread(_save_notice_sync, whatsapp_jid, text)
+
+
 def _update_document_status(
     document_id: str, status: str, error_message: str | None = None
 ) -> None:
@@ -138,8 +178,12 @@ async def _handle_failure(
     retriable: bool,
     *,
     error_message: str | None = None,
+    notice: str | None = None,
 ) -> None:
-    """Retry with backoff, or dead-letter; then acknowledge the job."""
+    """Retry with backoff, or dead-letter; then acknowledge the job.
+
+    ``notice`` is for a failure that is the user's file, not a bug (a scanned
+    PDF): it is sent to the chat and no bug report is filed."""
     document_id = fields.get("document_id", "?")
     attempt = int(fields.get("retry_count") or 0)
 
@@ -160,20 +204,23 @@ async def _handle_failure(
         # Grouped by the exception type plus the normalised reason (ids, paths
         # and numbers stripped): one ValueError type covers many unrelated
         # causes (empty parse, no pages, missing API key, no chunks).
-        await asyncio.to_thread(
-            record_auto_report,
-            "pdf_failure",
-            title=f"PDF permanently failed to process ({why})",
-            error_type=reason.split(":", 1)[0][:120],
-            error_detail=f"{why}: {reason}",
-            location=f"{why}|{normalize_message(reason)}",
-            whatsapp_jid=fields.get("whatsapp_jid"),
-            client_id=fields.get("client_id"),
-            document_id=document_id,
-        )
+        if notice is None:
+            await asyncio.to_thread(
+                record_auto_report,
+                "pdf_failure",
+                title=f"PDF permanently failed to process ({why})",
+                error_type=reason.split(":", 1)[0][:120],
+                error_detail=f"{why}: {reason}",
+                location=f"{why}|{normalize_message(reason)}",
+                whatsapp_jid=fields.get("whatsapp_jid"),
+                client_id=fields.get("client_id"),
+                document_id=document_id,
+            )
         if error_message is not None:
             await asyncio.to_thread(_update_document_status, document_id, "failed", error_message)
         await _send_reaction(fields, "❌")
+        if notice is not None:
+            await _send_notice(fields, notice)
 
     await acknowledge_pdf_message(redis, message_id)
 
@@ -206,7 +253,12 @@ async def process_pdf_job(redis: Redis, message_id: str, data: dict) -> None:
     except Exception as e:
         # The document row already records the failure (status + error_message).
         await _handle_failure(
-            redis, message_id, fields, f"{type(e).__name__}: {e}", is_retriable_error(e)
+            redis,
+            message_id,
+            fields,
+            f"{type(e).__name__}: {e}",
+            is_retriable_error(e),
+            notice=e.notice if isinstance(e, ScannedPDFError) else None,
         )
         return
 

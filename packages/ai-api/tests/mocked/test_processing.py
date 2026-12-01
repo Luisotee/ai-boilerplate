@@ -4,14 +4,17 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import llama_cloud
 import pytest
 import tiktoken
 from pydantic import ValidationError
 
 from ai_api import processing
 from ai_api.config import Settings, settings
+from ai_api.pdf_standin import NoTextLayerError, StandinError, StandinResult
 from ai_api.processing import (
     ParsedChunk,
+    ScannedPDFError,
     _chunk_pages_tiktoken,
     _generate_and_store_embeddings,
     _parse_pdf,
@@ -618,7 +621,7 @@ class TestProcessPdfDocumentIntegration:
         monkeypatch.setattr(processing, "SessionLocal", lambda: session)
         monkeypatch.setattr(settings, "kb_processing_timeout_seconds", 0.05)
 
-        async def _slow_parse(_path: str):
+        async def _slow_parse(_path: str, **_kwargs):
             await asyncio.sleep(1)
             return [], {"parser": "llamaparse"}
 
@@ -700,7 +703,7 @@ class TestProcessPdfDocumentRetrySupport:
         monkeypatch.setattr(processing, "SessionLocal", lambda: session)
         monkeypatch.setattr(settings, "kb_processing_timeout_seconds", 0.05)
 
-        async def _slow_parse(_path: str):
+        async def _slow_parse(_path: str, **_kwargs):
             await asyncio.sleep(1)
 
         monkeypatch.setattr(processing, "_parse_pdf", _slow_parse)
@@ -948,3 +951,321 @@ class TestGenerateAndStoreEmbeddings:
         embedder.embed_documents = AsyncMock(side_effect=lambda texts, title: [[0.1]] * len(texts))
         await _generate_and_store_embeddings(self._chunks(3), embedder, "doc-id", MagicMock())
         assert timeouts == [30]
+
+
+# ---------------------------------------------------------------------------
+# Stand-in reader for chat PDFs (pdftotext), see pdf_standin.py
+# ---------------------------------------------------------------------------
+
+
+def _status_error(code: int) -> llama_cloud.APIStatusError:
+    response = httpx.Response(code, request=httpx.Request("POST", "https://x"))
+    return llama_cloud.APIStatusError("boom", response=response, body=None)
+
+
+def _standin_result(*, total=2, truncated=False) -> StandinResult:
+    pages = [(1, "text of page one"), (2, "text of page two")]
+    return StandinResult(
+        pages=pages, total_pages=total, truncated=truncated, page_count=len(pages), chars=99
+    )
+
+
+@pytest.fixture
+def standin_env(monkeypatch, tmp_path):
+    """LlamaParse mocked (key set, success), the local reader mocked (2 pages)."""
+    monkeypatch.setattr(settings, "pdf_parser", "auto")
+    monkeypatch.setattr(settings, "llama_cloud_api_key", "llx-test")
+    monkeypatch.setattr(processing, "_docling_available", lambda: False)
+    pdf = tmp_path / "chat.pdf"
+    pdf.write_bytes(b"%PDF-1.4 small")
+    llama = AsyncMock(return_value=[(1, "from llamaparse")])
+    count = AsyncMock(return_value=2)
+    extract = AsyncMock(return_value=_standin_result())
+    monkeypatch.setattr(processing, "_parse_pdf_with_llamaparse", llama)
+    monkeypatch.setattr(processing, "pdf_page_count", count)
+    monkeypatch.setattr(processing, "extract_text_pages", extract)
+    return {"path": str(pdf), "llama": llama, "count": count, "extract": extract}
+
+
+class TestStandinDispatch:
+    @pytest.mark.asyncio
+    async def test_not_allowed_never_touches_the_standin(self, standin_env, monkeypatch):
+        """A KB document (standin_allowed False) goes to LlamaParse whatever its size."""
+        monkeypatch.setattr(settings, "chat_pdf_llamaparse_max_pages", 1)
+        standin_env["count"].return_value = 500
+        standin_env["llama"].side_effect = _status_error(402)
+
+        with pytest.raises(llama_cloud.APIStatusError):
+            await _parse_pdf(standin_env["path"])
+
+        standin_env["count"].assert_not_called()
+        standin_env["extract"].assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_normal_chat_pdf_uses_llamaparse(self, standin_env):
+        pages, metadata = await _parse_pdf(standin_env["path"], standin_allowed=True)
+
+        assert pages == [(1, "from llamaparse")]
+        assert metadata == {"parser": "llamaparse"}
+        standin_env["extract"].assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_too_many_pages_skips_llamaparse(self, standin_env):
+        standin_env["count"].return_value = 80  # over the default 30
+        standin_env["extract"].return_value = _standin_result(total=80, truncated=True)
+
+        pages, metadata = await _parse_pdf(standin_env["path"], standin_allowed=True)
+
+        standin_env["llama"].assert_not_called()
+        assert pages == _standin_result().pages
+        assert metadata["parser"] == "pdftotext"
+        assert metadata["parser_mode"] == "standin"
+        assert metadata["fallback_reason"] == "page_limit"
+        assert metadata["total_pages"] == 80
+        assert metadata["truncated"] is True
+
+    @pytest.mark.asyncio
+    async def test_too_many_mb_skips_llamaparse(self, standin_env, monkeypatch):
+        monkeypatch.setattr(settings, "chat_pdf_llamaparse_max_mb", 1)
+        with open(standin_env["path"], "wb") as f:
+            f.write(b"x" * (1024 * 1024 + 1))
+
+        _, metadata = await _parse_pdf(standin_env["path"], standin_allowed=True)
+
+        standin_env["llama"].assert_not_called()
+        assert metadata["fallback_reason"] == "size_limit"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [
+            (_status_error(402), "llamaparse_no_credits"),
+            (_status_error(429), "llamaparse_failed"),
+            (_status_error(503), "llamaparse_failed"),
+            (TimeoutError(), "llamaparse_failed"),
+            (httpx.ConnectError("down"), "llamaparse_failed"),
+        ],
+    )
+    async def test_recoverable_llamaparse_failure_falls_back(self, standin_env, error, reason):
+        standin_env["llama"].side_effect = error
+
+        _, metadata = await _parse_pdf(standin_env["path"], standin_allowed=True)
+
+        assert metadata["parser_mode"] == "standin"
+        assert metadata["fallback_reason"] == reason
+
+    @pytest.mark.asyncio
+    async def test_other_llamaparse_failures_are_not_masked(self, standin_env):
+        for error in (_status_error(400), ValueError("empty result")):
+            standin_env["llama"].side_effect = error
+            with pytest.raises(type(error)):
+                await _parse_pdf(standin_env["path"], standin_allowed=True)
+        standin_env["extract"].assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_standin_failure_after_llamaparse_failure_reraises_the_original(
+        self, standin_env
+    ):
+        original = _status_error(503)
+        standin_env["llama"].side_effect = original
+        standin_env["extract"].side_effect = StandinError("pdftotext exited with code 1")
+
+        with pytest.raises(llama_cloud.APIStatusError) as raised:
+            await _parse_pdf(standin_env["path"], standin_allowed=True)
+
+        assert raised.value is original
+        assert processing.is_retriable_error(raised.value)  # the queue's retry stays the fallback
+
+    @pytest.mark.asyncio
+    async def test_standin_failure_on_a_too_big_pdf_is_final(self, standin_env):
+        standin_env["count"].return_value = 80
+        standin_env["extract"].side_effect = StandinError("killed")
+
+        with pytest.raises(ValueError, match="locally") as raised:
+            await _parse_pdf(standin_env["path"], standin_allowed=True)
+
+        assert not processing.is_retriable_error(raised.value)
+
+    @pytest.mark.asyncio
+    async def test_no_key_without_docling_reads_a_chat_pdf_locally(self, standin_env, monkeypatch):
+        monkeypatch.setattr(settings, "llama_cloud_api_key", None)
+
+        _, metadata = await _parse_pdf(standin_env["path"], standin_allowed=True)
+
+        standin_env["llama"].assert_not_called()
+        assert metadata["fallback_reason"] == "no_llamaparse_key"
+
+    @pytest.mark.asyncio
+    async def test_no_key_without_docling_still_fails_a_kb_document(self, standin_env, monkeypatch):
+        monkeypatch.setattr(settings, "llama_cloud_api_key", None)
+
+        with pytest.raises(ValueError, match="No PDF parser"):
+            await _parse_pdf(standin_env["path"])
+        standin_env["extract"].assert_not_called()
+
+
+class TestStandinLeavesDoclingAlone:
+    @pytest.mark.asyncio
+    async def test_docling_mode_never_uses_the_standin(self, standin_env, monkeypatch):
+        monkeypatch.setattr(settings, "pdf_parser", "docling")
+        monkeypatch.setattr(processing, "_docling_available", lambda: True)
+        docling = AsyncMock(return_value=[(1, "from docling")])
+        monkeypatch.setattr(processing, "_parse_pdf_with_docling", docling)
+        standin_env["count"].return_value = 500
+
+        pages, metadata = await _parse_pdf(standin_env["path"], standin_allowed=True)
+
+        assert metadata["parser"] == "docling"
+        docling.assert_awaited_once()
+        standin_env["extract"].assert_not_called()
+        standin_env["llama"].assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_auto_without_key_uses_docling_not_the_standin(self, standin_env, monkeypatch):
+        monkeypatch.setattr(settings, "llama_cloud_api_key", None)
+        monkeypatch.setattr(processing, "_docling_available", lambda: True)
+        monkeypatch.setattr(
+            processing, "_parse_pdf_with_docling", AsyncMock(return_value=[(1, "d")])
+        )
+
+        _, metadata = await _parse_pdf(standin_env["path"], standin_allowed=True)
+
+        assert metadata["parser"] == "docling"
+        standin_env["extract"].assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_auto_llamaparse_failure_still_falls_back_to_docling(
+        self, standin_env, monkeypatch
+    ):
+        monkeypatch.setattr(processing, "_docling_available", lambda: True)
+        monkeypatch.setattr(
+            processing, "_parse_pdf_with_docling", AsyncMock(return_value=[(1, "d")])
+        )
+        standin_env["llama"].side_effect = _status_error(402)
+
+        _, metadata = await _parse_pdf(standin_env["path"], standin_allowed=True)
+
+        assert metadata["parser"] == "docling"
+        standin_env["extract"].assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_auto_too_big_for_llamaparse_goes_to_the_standin_even_with_docling(
+        self, standin_env, monkeypatch
+    ):
+        monkeypatch.setattr(processing, "_docling_available", lambda: True)
+        standin_env["count"].return_value = 80
+
+        _, metadata = await _parse_pdf(standin_env["path"], standin_allowed=True)
+
+        assert metadata["parser_mode"] == "standin"
+        standin_env["llama"].assert_not_called()
+
+
+class TestStandinScans:
+    @pytest.mark.asyncio
+    async def test_scan_too_big_for_llamaparse_is_a_scanned_error(self, standin_env):
+        standin_env["count"].return_value = 80
+        standin_env["extract"].side_effect = NoTextLayerError("scan")
+
+        with pytest.raises(ScannedPDFError) as raised:
+            await _parse_pdf(standin_env["path"], standin_allowed=True, filename="safra.pdf")
+
+        assert "safra.pdf" in raised.value.notice
+        assert "scanned" in raised.value.notice
+        assert not processing.is_retriable_error(raised.value)
+
+    @pytest.mark.asyncio
+    async def test_scan_after_402_is_a_scanned_error(self, standin_env):
+        standin_env["llama"].side_effect = _status_error(402)
+        standin_env["extract"].side_effect = NoTextLayerError("scan")
+
+        with pytest.raises(ScannedPDFError):
+            await _parse_pdf(standin_env["path"], standin_allowed=True)
+
+    @pytest.mark.asyncio
+    async def test_scan_after_a_transient_error_keeps_the_retry(self, standin_env):
+        """LlamaParse OCRs scans, so a transient failure is retried, not given up on."""
+        standin_env["llama"].side_effect = _status_error(503)
+        standin_env["extract"].side_effect = NoTextLayerError("scan")
+
+        with pytest.raises(llama_cloud.APIStatusError) as raised:
+            await _parse_pdf(standin_env["path"], standin_allowed=True)
+
+        assert processing.is_retriable_error(raised.value)
+
+
+class TestStandinGate:
+    """`process_pdf_document` lets only a chat PDF, with the setting on, use the stand-in."""
+
+    @staticmethod
+    def _run_with(monkeypatch, tmp_path, *, scoped, enabled=True):
+        doc = MagicMock()
+        doc.original_filename = "test.pdf"
+        doc.doc_metadata = None
+        doc.status = None
+        doc.error_message = None
+        doc.chunk_count = 0
+        doc.is_conversation_scoped = scoped
+        pdf = tmp_path / "x.pdf"
+        pdf.write_bytes(b"%PDF-stub")
+        session = _build_session_mock(doc)
+        monkeypatch.setattr(processing, "SessionLocal", lambda: session)
+        # On the class: setting `get` on the shared instance would leave a stale
+        # instance attribute behind after teardown and break other tests' patches.
+        monkeypatch.setattr(
+            type(processing.runtime_config),
+            "get",
+            lambda _self, key: enabled if key == "chat_pdf_standin_enabled" else 1,
+        )
+        parse = AsyncMock(
+            return_value=(
+                [(1, "hello world")],
+                {"parser": "pdftotext", "parser_mode": "standin", "page_count": 7},
+            )
+        )
+        monkeypatch.setattr(processing, "_parse_pdf", parse)
+        embedder = MagicMock()
+        embedder.generate = AsyncMock(return_value=[0.1] * 8)
+        monkeypatch.setattr(processing, "create_embedding_service", lambda _key: embedder)
+        return doc, parse, str(pdf)
+
+    @pytest.mark.asyncio
+    async def test_chat_pdf_may_use_the_standin_and_keeps_its_metadata(self, monkeypatch, tmp_path):
+        doc, parse, path = self._run_with(monkeypatch, tmp_path, scoped=True)
+        await process_pdf_document("doc-id", path, raise_on_failure=True)
+
+        assert parse.await_args.kwargs["standin_allowed"] is True
+        assert parse.await_args.kwargs["filename"] == "test.pdf"
+        assert doc.doc_metadata["parser_mode"] == "standin"
+        assert doc.doc_metadata["page_count"] == 7  # the reader's, not len(pages)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scoped", [False, None, MagicMock()])
+    async def test_kb_document_never_may(self, monkeypatch, tmp_path, scoped):
+        """Pinned: the knowledge base never enters the stand-in (only `is True` counts)."""
+        _, parse, path = self._run_with(monkeypatch, tmp_path, scoped=scoped)
+        await process_pdf_document("doc-id", path, raise_on_failure=True)
+
+        assert parse.await_args.kwargs["standin_allowed"] is False
+
+    @pytest.mark.asyncio
+    async def test_disabled_setting_turns_it_off(self, monkeypatch, tmp_path):
+        _, parse, path = self._run_with(monkeypatch, tmp_path, scoped=True, enabled=False)
+        await process_pdf_document("doc-id", path, raise_on_failure=True)
+
+        assert parse.await_args.kwargs["standin_allowed"] is False
+
+    @pytest.mark.asyncio
+    async def test_chunking_runs_off_the_event_loop(self, monkeypatch, tmp_path):
+        _, _, path = self._run_with(monkeypatch, tmp_path, scoped=True)
+        real = asyncio.to_thread
+        threaded = []
+
+        async def spy(func, *args, **kwargs):
+            threaded.append(func)
+            return await real(func, *args, **kwargs)
+
+        monkeypatch.setattr(processing.asyncio, "to_thread", spy)
+        await process_pdf_document("doc-id", path, raise_on_failure=True)
+
+        assert _chunk_pages_tiktoken in threaded

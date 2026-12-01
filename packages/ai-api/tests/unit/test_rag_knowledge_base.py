@@ -14,7 +14,12 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from ai_api.rag import knowledge_base
-from ai_api.rag.knowledge_base import RRF_K, format_knowledge_base_results, rrf_fuse
+from ai_api.rag.knowledge_base import (
+    RRF_K,
+    format_knowledge_base_results,
+    rrf_fuse,
+    standin_caveat,
+)
 
 
 def _make_result(
@@ -339,3 +344,42 @@ class TestKeywordMatchLabel:
         result = _make_result(similarity_score=0.85)
         result["match"] = "both"
         assert "=== Source 1 (relevance: 0.85) ===" in format_knowledge_base_results([result])
+
+
+# ---------------------------------------------------------------------------
+# standin_caveat: chat PDFs read by the local pdftotext stand-in
+# ---------------------------------------------------------------------------
+
+
+class TestStandinCaveat:
+    def test_none_for_a_normal_document(self):
+        assert standin_caveat(None) is None
+        assert standin_caveat({"parser": "llamaparse"}) is None
+        assert standin_caveat({"parser_mode": "other"}) is None
+
+    def test_says_how_much_was_read_when_truncated(self):
+        caveat = standin_caveat(
+            {"parser_mode": "standin", "truncated": True, "page_count": 100, "total_pages": 240}
+        )
+        assert "only the first 100 of 240 pages" in caveat
+        assert "basic text-only extractor" in caveat
+
+    def test_complete_reading_still_carries_the_warning(self):
+        caveat = standin_caveat({"parser_mode": "standin", "truncated": False, "page_count": 12})
+        assert "all pages were read" in caveat
+        assert "tables" in caveat
+
+    def test_truncated_without_counts(self):
+        assert "only the first pages" in standin_caveat(
+            {"parser_mode": "standin", "truncated": True}
+        )
+
+    def test_results_show_the_caveat_under_the_document_line(self):
+        result = _make_result()
+        result["document"]["metadata"] = {"parser_mode": "standin", "page_count": 3}
+        text = format_knowledge_base_results([result])
+        assert "basic text-only extractor" in text
+        assert text.index("Document:") < text.index("basic text-only extractor")
+
+    def test_results_for_a_normal_document_have_no_caveat(self):
+        assert "basic text-only extractor" not in format_knowledge_base_results([_make_result()])

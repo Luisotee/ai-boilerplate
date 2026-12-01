@@ -556,11 +556,12 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                     file_size = len(pdf_content)
 
                     # Check file size limit
-                    max_size_bytes = settings.kb_max_file_size_mb * 1024 * 1024
+                    # Chat PDFs have their own, lower cap (they travel as base64 JSON)
+                    max_size_bytes = settings.chat_pdf_max_mb * 1024 * 1024
                     if file_size > max_size_bytes:
                         raise HTTPException(
                             status_code=413,
-                            detail=f"Document too large ({file_size / 1024 / 1024:.1f} MB). Maximum: {settings.kb_max_file_size_mb} MB",
+                            detail=f"Document too large ({file_size / 1024 / 1024:.1f} MB). Maximum: {settings.chat_pdf_max_mb} MB",
                         )
 
                     with open(file_path, "wb") as f:
@@ -618,6 +619,14 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
 
         return EnqueueResponse(job_id=job_id, status="queued", message="Job queued successfully")
 
+    except HTTPException:
+        # A refusal (e.g. 413 for an oversized PDF) keeps its status; nothing was
+        # queued, so the message's dedup claim is released as for any failure.
+        async with get_redis_client() as redis_client:
+            await release_inbound(
+                redis_client, chat_request.whatsapp_jid, chat_request.whatsapp_message_id
+            )
+        raise
     except Exception as e:
         logger.error(f"Error enqueueing chat: {str(e)}", exc_info=True)
         # Nothing was queued: let the platform's retry of this message through.
