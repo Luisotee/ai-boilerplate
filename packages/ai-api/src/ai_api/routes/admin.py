@@ -460,6 +460,14 @@ def _validate_scheduled_task_settings(coerced: dict[str, object]) -> None:
             raise HTTPException(status_code=400, detail=str(e)) from e
 
 
+_CHAT_PDF_FLOORS = {
+    "chat_pdf_llamaparse_max_pages": 1,
+    "chat_pdf_llamaparse_max_mb": 1,
+    "chat_pdf_standin_max_pages": 1,
+    "chat_pdf_standin_max_chars": 1000,
+}
+
+
 def _validate_cross_constraints(coerced: dict[str, object]) -> None:
     """Reject overrides that would violate invariants Settings checks at boot.
 
@@ -504,6 +512,10 @@ def _validate_cross_constraints(coerced: dict[str, object]) -> None:
     # (bug_reports_enabled is the off switch).
     if coerced.get("bug_reports_per_user_per_hour", 1) < 1:
         raise HTTPException(status_code=400, detail="bug_reports_per_user_per_hour must be >= 1")
+    # Same floors as config.py: a 0 would make every stand-in read fail or look like a scan.
+    for key, floor in _CHAT_PDF_FLOORS.items():
+        if key in coerced and coerced[key] < floor:
+            raise HTTPException(status_code=400, detail=f"{key} must be >= {floor}")
     _validate_scheduled_task_settings(coerced)
     if "whitelist_phones" in coerced:
         # Deliberately no *format* check: entry shapes are forward-compatible
