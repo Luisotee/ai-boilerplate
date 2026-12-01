@@ -339,6 +339,8 @@ pnpm format          # Format all code
 | `CHAT_PDF_LLAMAPARSE_MAX_PAGES` / `CHAT_PDF_LLAMAPARSE_MAX_MB` | Chat PDFs over this go straight to the stand-in (default `30` / `20`; hot) |
 | `CHAT_PDF_STANDIN_MAX_PAGES` / `CHAT_PDF_STANDIN_MAX_CHARS` | The most the stand-in reads (default `100` / `400000`; hot) |
 | `LLAMAPARSE_TIER` | `cost_effective` (default), `fast`, `agentic`, or `agentic_plus` |
+| `LLAMA_CREDITS_RESERVE` | Credits KB uploads may not take the LlamaParse balance below (default `0`). The balance is read live from LlamaCloud (shared by every bot on the key; unreadable = check skipped); a KB PDF that does not fit is refused (HTTP 402) or held in the worker, chat PDFs are never checked. Only when LlamaParse is the parser that will run. Hot via `PATCH /admin/settings` |
+| `KB_CREDIT_HOLD_MINUTES` | Minutes a held KB PDF waits before the worker checks the credits again (default `30`) |
 | `DATABASE_URL` | PostgreSQL connection string |
 | `REDIS_URL` | Redis connection string |
 | `AI_API_URL` | AI API endpoint for WhatsApp client |

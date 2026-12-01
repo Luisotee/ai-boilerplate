@@ -402,6 +402,15 @@ class MessagesResponse(BaseModel):
     offset: int
 
 
+class LlamaCredits(BaseModel):
+    """LlamaParse credits left in the LlamaCloud organization (shared by every bot using the key)."""
+
+    remaining: int | None = Field(None, description="Credits left; null when unreadable")
+    reserve: int = Field(0, description="Floor KB uploads may not take the balance below")
+    resets_at: str | None = Field(None, description="ISO 8601 expiry/renewal of the credits left")
+    tier: str = Field(..., description="Configured LlamaParse tier (credits per page differ)")
+
+
 class OverviewResponse(BaseModel):
     """High-level counts for the dashboard landing page."""
 
@@ -410,6 +419,10 @@ class OverviewResponse(BaseModel):
     knowledge_base_documents: int
     open_bug_reports: int = 0
     disabled_scheduled_tasks: int = 0
+    llama_credits: LlamaCredits | None = Field(
+        None,
+        description="null when LlamaParse is not in use or the balance is unreadable",
+    )
 
 
 class WhatsAppStatusResponse(BaseModel):

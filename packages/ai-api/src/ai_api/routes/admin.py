@@ -47,6 +47,7 @@ from ..database import (
 )
 from ..deps import limiter
 from ..kb_models import KnowledgeBaseDocument
+from ..llama_credits import credits_overview
 from ..logger import logger
 from ..process_heartbeat import read_processes
 from ..queue.connection import get_arq_redis
@@ -726,6 +727,7 @@ async def get_user_messages(
 async def overview(db: Session = Depends(get_db)):
     """Return high-level counts for the dashboard landing page."""
     return OverviewResponse(
+        llama_credits=await credits_overview(),
         users=db.query(User).count(),
         messages=db.query(ConversationMessage).count(),
         knowledge_base_documents=db.query(KnowledgeBaseDocument).count(),

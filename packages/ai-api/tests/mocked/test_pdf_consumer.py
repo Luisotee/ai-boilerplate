@@ -8,11 +8,14 @@ chat-client reaction are mocked.
 
 import asyncio
 import json
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import fakeredis
 import pytest
 
+from ai_api import llama_credits
+from ai_api.llama_credits import Balance
 from ai_api.processing import ScannedPDFError
 from ai_api.streams import manager, pdf_consumer
 from ai_api.streams.manager import (
@@ -581,6 +584,148 @@ def bug_reports(monkeypatch):
 
     monkeypatch.setattr(pdf_consumer, "record_auto_report", _fake)
     return calls
+
+
+# ---------------------------------------------------------------------------
+# LlamaParse credit hold
+# ---------------------------------------------------------------------------
+
+
+class TestCreditHold:
+    """A KB PDF LlamaParse has too few credits for waits, unparsed and unharmed."""
+
+    @pytest.fixture
+    def env(self, monkeypatch, llamaparse_parser, status_updates, reactions, bug_reports):
+        """A KB document (chat PDFs: set ``is_kb`` False) and a settable balance."""
+        is_kb = MagicMock(return_value=True)
+        monkeypatch.setattr(pdf_consumer, "_is_kb_document", is_kb)
+        monkeypatch.setattr(pdf_consumer.settings, "kb_credit_hold_minutes", 30)
+        monkeypatch.setattr(pdf_consumer.settings, "kb_max_pdf_retries", 2)
+
+        def credits(*, pages=10, remaining=20, reserve=0):
+            monkeypatch.setattr(pdf_consumer, "count_pdf_pages", lambda _path: pages)
+            monkeypatch.setattr(
+                llama_credits,
+                "_fetch_balance",
+                AsyncMock(return_value=None if remaining is None else Balance(remaining)),
+            )
+            llamaparse_parser["llama_credits_reserve"] = reserve
+            llama_credits.reset_cache()
+
+        parse = AsyncMock(return_value="completed")
+        monkeypatch.setattr(pdf_consumer, "process_pdf_document", parse)
+        return {
+            "is_kb": is_kb,
+            "credits": credits,
+            "parse": parse,
+            "status": status_updates,
+            "reactions": reactions,
+            "bug_reports": bug_reports,
+        }
+
+    async def _job(self, redis, **kwargs):
+        await enqueue_pdf_processing(redis, "doc-kb", "/tmp/doc-kb.pdf", **kwargs)
+        return await _read_one(redis)
+
+    async def test_kb_job_without_enough_credits_is_parked_not_parsed(self, redis, env):
+        env["credits"](pages=10, remaining=20)  # needs 30
+        mid, data = await self._job(redis)
+
+        before = time.time()
+        await pdf_consumer.process_pdf_job(redis, mid, data)
+
+        env["parse"].assert_not_awaited()
+        assert await _pending_count(redis) == 0
+        [(member, due)] = await redis.zrange(PDF_RETRY_KEY, 0, -1, withscores=True)
+        parked = json.loads(member)
+        assert parked["document_id"] == "doc-kb"
+        assert parked["retry_count"] == "0"  # a hold is not a failed attempt
+        assert before + 1800 <= due <= time.time() + 1800
+        [(doc_id, status, message)] = env["status"]
+        assert (doc_id, status) == ("doc-kb", "queued")
+        assert message.startswith("Aguardando créditos do LlamaParse")
+        assert "precisa de 30 créditos, restam 20" in message
+        assert env["bug_reports"] == []
+        assert env["reactions"] == []  # no ❌
+
+    async def test_hold_keeps_the_retry_count_of_a_retried_job(self, redis, env):
+        env["credits"](remaining=0)
+        mid, data = await self._job(redis)
+        data = {**data, b"retry_count": b"2"}
+
+        await pdf_consumer.process_pdf_job(redis, mid, data)
+
+        [(member, _due)] = await redis.zrange(PDF_RETRY_KEY, 0, -1, withscores=True)
+        assert json.loads(member)["retry_count"] == "2"
+
+    async def test_enough_credits_parses_normally(self, redis, env):
+        env["credits"](pages=10, remaining=30)  # exactly what it needs
+        mid, data = await self._job(redis)
+
+        await pdf_consumer.process_pdf_job(redis, mid, data)
+
+        env["parse"].assert_awaited_once()
+        assert await redis.zcard(PDF_RETRY_KEY) == 0
+        assert env["status"] == []
+
+    async def test_the_reserve_is_kept(self, redis, env):
+        env["credits"](pages=10, remaining=30, reserve=1)
+        mid, data = await self._job(redis)
+
+        await pdf_consumer.process_pdf_job(redis, mid, data)
+
+        env["parse"].assert_not_awaited()
+
+    async def test_chat_pdf_is_never_checked(self, redis, env):
+        env["is_kb"].return_value = False
+        env["credits"](pages=10_000, remaining=0)
+        mid, data = await self._job(redis, whatsapp_jid=CHAT_JID, whatsapp_message_id="w1")
+
+        await pdf_consumer.process_pdf_job(redis, mid, data)
+
+        env["parse"].assert_awaited_once()
+
+    async def test_unknown_balance_parses(self, redis, env):
+        env["credits"](pages=10_000, remaining=None)
+        mid, data = await self._job(redis)
+
+        await pdf_consumer.process_pdf_job(redis, mid, data)
+
+        env["parse"].assert_awaited_once()
+
+    async def test_docling_parser_is_never_held(self, redis, env, llamaparse_parser):
+        env["credits"](pages=10_000, remaining=0)
+        llamaparse_parser["pdf_parser"] = "docling"
+        mid, data = await self._job(redis)
+
+        await pdf_consumer.process_pdf_job(redis, mid, data)
+
+        env["parse"].assert_awaited_once()
+
+    async def test_unparkable_job_is_not_parsed_and_stays_pending(self, redis, env, monkeypatch):
+        env["credits"](remaining=0)
+        monkeypatch.setattr(
+            pdf_consumer, "schedule_pdf_retry", AsyncMock(side_effect=ConnectionError("redis"))
+        )
+        mid, data = await self._job(redis)
+
+        await pdf_consumer.process_pdf_job(redis, mid, data)
+
+        env["parse"].assert_not_awaited()
+        assert await _pending_count(redis) == 1  # orphan recovery reclaims it
+
+    async def test_a_held_job_is_parsed_once_the_credits_are_back(self, redis, env):
+        env["credits"](pages=10, remaining=0)
+        mid, data = await self._job(redis)
+        await pdf_consumer.process_pdf_job(redis, mid, data)
+        env["parse"].assert_not_awaited()
+
+        env["credits"](pages=10, remaining=100)
+        assert await promote_due_pdf_retries(redis, time.time() + 1801) == 1
+        mid, data = await _read_one(redis)
+        await pdf_consumer.process_pdf_job(redis, mid, data)
+
+        env["parse"].assert_awaited_once()
 
 
 class TestPdfBugReports:

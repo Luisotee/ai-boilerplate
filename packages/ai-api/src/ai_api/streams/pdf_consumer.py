@@ -20,6 +20,9 @@ Semantics:
   sorted set, so it survives a worker restart.
 - **Dead letter**: non-retriable failures, exhausted retries and malformed jobs
   are copied to ``stream:pdf_processing:dead`` with the reason.
+- **Credit hold**: a knowledge-base PDF that LlamaParse has too few credits left
+  to parse is not parsed: it is parked for ``KB_CREDIT_HOLD_MINUTES`` and checked
+  again, without using a retry (``hold_for_credits``). Chat PDFs are never held.
 - **Chat PDFs**: the user's message gets a ✅ reaction when the document is
   searchable, ❌ when it permanently failed (the ⏳ was sent when the chat job
   enqueued it). A scanned PDF (``processing.ScannedPDFError``) also gets a reply
@@ -38,6 +41,7 @@ from redis.asyncio import Redis
 from ..config import get_whatsapp_api_key, get_whatsapp_client_url, settings
 from ..database import SessionLocal, find_user, save_message
 from ..kb_models import KnowledgeBaseDocument
+from ..llama_credits import check_applies, check_kb_credits, count_pdf_pages
 from ..logger import logger
 from ..processing import ScannedPDFError, is_retriable_error, process_pdf_document
 from ..services.bug_reports import normalize_message, record_auto_report
@@ -170,6 +174,65 @@ def _update_document_status(
         db.close()
 
 
+def _is_kb_document(document_id: str) -> bool:
+    """True for an existing global KB document; chat (conversation-scoped) PDFs
+    and deleted rows are not credit-checked (synchronous; use ``to_thread``)."""
+    db = SessionLocal()
+    try:
+        doc = db.query(KnowledgeBaseDocument).filter_by(id=document_id).first()
+        return doc is not None and not doc.is_conversation_scoped
+    finally:
+        db.close()
+
+
+def _mark_waiting_for_credits(document_id: str, message: str) -> None:
+    """Keep the row 'queued' and say why it waits; its chunks are untouched."""
+    _update_document_status(document_id, "queued", message)
+
+
+async def hold_for_credits(redis: Redis, message_id: str, fields: dict[str, str]) -> bool:
+    """Park a KB job whose PDF LlamaParse has too few credits to parse.
+
+    Nothing is parsed and the document's chunks stay as they are: the job waits in
+    the retry schedule for KB_CREDIT_HOLD_MINUTES and is checked again, however
+    long that takes (the row shows "Aguardando créditos…"). It is not a failed
+    attempt: ``retry_count`` stays, there is no bug report and no ❌. Fail-open:
+    unknown pages or balance, a parser other than LlamaParse and every chat PDF go
+    straight to parsing.
+
+    Returns True when the job was held (its stream entry is then acknowledged,
+    unless it could not be parked: left pending, orphan recovery retries it).
+    """
+    if not check_applies():  # no LlamaParse, or Docling takes over: nothing to hold for
+        return False
+    document_id = fields["document_id"]
+    if not await asyncio.to_thread(_is_kb_document, document_id):
+        return False
+    pages = await asyncio.to_thread(count_pdf_pages, fields["file_path"])
+    verdict = await check_kb_credits(pages)
+    if verdict.ok:
+        return False
+
+    delay = settings.kb_credit_hold_minutes * 60
+    try:
+        await schedule_pdf_retry(redis, fields, due_at=time.time() + delay)
+    except Exception:
+        logger.error(f"[PDF] Could not park document {document_id}", exc_info=True)
+        return True  # never parse without credits; recovery reclaims the entry
+    await acknowledge_pdf_message(redis, message_id)
+    await asyncio.to_thread(
+        _mark_waiting_for_credits,
+        document_id,
+        f"Aguardando créditos do LlamaParse: {verdict.detail_pt}. Nova checagem em "
+        f"{settings.kb_credit_hold_minutes} min.",
+    )
+    logger.warning(
+        f"[PDF] Document {document_id} waits for LlamaParse credits "
+        f"({verdict.detail_pt}); checking again in {settings.kb_credit_hold_minutes} min"
+    )
+    return True
+
+
 async def _handle_failure(
     redis: Redis,
     message_id: str,
@@ -242,6 +305,8 @@ async def process_pdf_job(redis: Redis, message_id: str, data: dict) -> None:
         f"[PDF] Processing document {document_id} "
         f"(attempt {attempt + 1}/{settings.kb_max_pdf_retries + 1})"
     )
+    if await hold_for_credits(redis, message_id, fields):
+        return
 
     try:
         status = await process_pdf_document(
