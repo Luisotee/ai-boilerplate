@@ -395,7 +395,6 @@ async def upload_pdf_batch(
                 rejected_count += 1
                 logger.warning(f"Rejected {filename}: {verdict.detail_pt}")
                 continue
-            batch_needed += verdict.needed or 0
 
             batch_hashes[file_hash] = filename
 
@@ -435,6 +434,8 @@ async def upload_pdf_batch(
                 continue
 
             logger.info(f"Enqueued processing for {filename} ({doc_id})")
+            # Counted only now: a file that failed to save or queue is never parsed.
+            batch_needed += verdict.needed or 0
 
             # Add to accepted results
             results.append(

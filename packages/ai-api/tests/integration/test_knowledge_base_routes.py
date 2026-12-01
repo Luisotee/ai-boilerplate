@@ -360,6 +360,24 @@ class TestCreditCheck:
         assert enqueue.await_count == 2
         assert len(list(upload_dir.iterdir())) == 2  # the refused file is gone
 
+    async def test_batch_file_that_fails_to_queue_does_not_use_up_the_balance(
+        self, upload_dir, enqueue, credits
+    ):
+        # 30 credits left, each file needs 30: a's queueing fails, so b still fits.
+        credits(remaining=30, pages=[10, 10])
+        enqueue.side_effect = [RuntimeError("redis down"), None]
+        files = [
+            ("files", ("a.pdf", b"%PDF-1.4 aaaa", "application/pdf")),
+            ("files", ("b.pdf", b"%PDF-1.4 bbbb", "application/pdf")),
+        ]
+        async with _client_for(_mock_db()) as client:
+            response = await client.post(
+                "/knowledge-base/upload/batch", files=files, headers=AUTH_HEADERS
+            )
+
+        statuses = {r["filename"]: r["status"] for r in response.json()["results"]}
+        assert statuses == {"a.pdf": "rejected", "b.pdf": "accepted"}
+
 
 class TestRateLimitExemption:
     @pytest.mark.parametrize("path", ["/knowledge-base/upload", "/knowledge-base/upload/batch"])
