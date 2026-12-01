@@ -282,3 +282,20 @@ class TestSettingValidation:
             )
         assert resp.status_code == 400
         assert ">= 1" in resp.text
+
+
+class TestChatPdfSettingFloors:
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("chat_pdf_standin_max_pages", 0),
+            ("chat_pdf_llamaparse_max_pages", -1),
+            ("chat_pdf_llamaparse_max_mb", 0),
+            ("chat_pdf_standin_max_chars", 999),
+        ],
+    )
+    async def test_below_the_floor_is_rejected(self, client_for, key, value):
+        async with client_for(make_db()) as c:
+            resp = await c.patch("/admin/settings", json={"overrides": {key: value}}, headers=AUTH)
+        assert resp.status_code == 400
+        assert key in resp.text

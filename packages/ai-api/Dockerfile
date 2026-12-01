@@ -30,12 +30,14 @@ ARG INSTALL_DOCLING=false
 
 # Install system dependencies.
 # - ffmpeg: audio processing for pydub (TTS/STT) — always needed.
-# - poppler-utils, tesseract-ocr, libmagic1: only needed by Docling fallback.
+# - poppler-utils: pdftotext / pdfinfo, the stand-in reader for chat PDFs
+#   (pdf_standin.py) — always needed (Docling uses it too).
+# - tesseract-ocr, libmagic1: only needed by Docling fallback.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ffmpeg \
+      poppler-utils \
     && if [ "$INSTALL_DOCLING" = "true" ]; then \
          apt-get install -y --no-install-recommends \
-           poppler-utils \
            tesseract-ocr \
            libmagic1; \
        fi \

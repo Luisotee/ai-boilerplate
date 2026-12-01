@@ -17,6 +17,7 @@ import { handleTextMessage } from '../handlers/text.js';
 import { extractAndTranscribeAudio } from '../handlers/audio.js';
 import { extractImageData } from '../handlers/image.js';
 import { extractDocumentData } from '../handlers/document.js';
+import { base64DecodedSize, chatPdfTooLargeText, isChatPdfTooLarge } from '../utils/chat-pdf.js';
 import { isWhitelisted } from '../utils/whitelist.js';
 import { getLiveWhitelist } from '../services/live-whitelist.js';
 import { phoneToJid } from '../utils/jid.js';
@@ -252,7 +253,10 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
             const caption = message.document?.caption || '';
             const text = caption || `Document: ${filename}`;
 
-            if (documentData) {
+            if (documentData && isChatPdfTooLarge(base64DecodedSize(documentData.data))) {
+              logger.info({ messageId }, 'PDF over the chat size cap');
+              await sendText(senderPhone, chatPdfTooLargeText());
+            } else if (documentData) {
               await handleTextMessage(
                 senderPhone,
                 messageId,

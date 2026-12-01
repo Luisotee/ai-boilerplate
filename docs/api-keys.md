@@ -118,7 +118,7 @@ LLAMA_CLOUD_API_KEY=llx-...
 LLAMAPARSE_TIER=cost_effective     # optional: fast | cost_effective | agentic | agentic_plus
 ```
 
-**Without a key**, PDFs can still be parsed locally by Docling if the image was built with it (`INSTALL_DOCLING=true`, which `setup.sh` sets when you choose Docling). `PDF_PARSER` (`auto` | `llamaparse` | `docling`) picks the parser. With no key and no Docling, PDF processing fails and chat keeps working. PDFs are parsed by the background worker. With Docling, keep `KB_MAX_CONCURRENT_PROCESSING` low because each parse can use 1–2 GB of RAM.
+**Without a key**, PDFs can still be parsed locally by Docling if the image was built with it (`INSTALL_DOCLING=true`, which `setup.sh` sets when you choose Docling). `PDF_PARSER` (`auto` | `llamaparse` | `docling`) picks the parser. With no key and no Docling, a **chat** PDF is still read by a basic local `pdftotext` stand-in (also used for chat PDFs over 30 pages/20 MB or when LlamaParse fails; see `packages/ai-api/docs/media-and-kb.md`), while a knowledge-base upload fails; chat keeps working. PDFs are parsed by the background worker. With Docling, keep `KB_MAX_CONCURRENT_PROCESSING` low because each parse can use 1–2 GB of RAM.
 
 ---
 

@@ -16,6 +16,7 @@ import pytest
 
 from ai_api import llama_credits
 from ai_api.llama_credits import Balance
+from ai_api.processing import ScannedPDFError
 from ai_api.streams import manager, pdf_consumer
 from ai_api.streams.manager import (
     PDF_DEAD_LETTER_KEY,
@@ -785,3 +786,83 @@ class TestPdfBugReports:
         ):
             await pdf_consumer.process_pdf_job(redis, mid, data)
         assert bug_reports == []
+
+
+# ---------------------------------------------------------------------------
+# Scanned PDFs: the user is told why, no retry, no bug report
+# ---------------------------------------------------------------------------
+
+
+class TestScannedPdf:
+    @pytest.fixture
+    def notices(self, monkeypatch):
+        sent: list[tuple] = []
+        saved: list[tuple] = []
+
+        class _Client:
+            async def send_text(self, jid, text, quoted_message_id=None):
+                sent.append((jid, text, quoted_message_id))
+
+        monkeypatch.setattr(pdf_consumer, "create_whatsapp_client", lambda **_kw: _Client())
+        monkeypatch.setattr(
+            pdf_consumer, "_save_notice_sync", lambda jid, text: saved.append((jid, text))
+        )
+        return {"sent": sent, "saved": saved}
+
+    async def _run(self, redis, error, **enqueue):
+        await enqueue_pdf_processing(redis, "doc-1", "/data/doc-1.pdf", **enqueue)
+        mid, data = await _read_one(redis)
+        with patch.object(pdf_consumer, "process_pdf_document", AsyncMock(side_effect=error)):
+            await pdf_consumer.process_pdf_job(redis, mid, data)
+
+    async def test_notice_sent_saved_and_not_retried_or_reported(
+        self, redis, settings_override, status_updates, reactions, bug_reports, notices
+    ):
+        await self._run(
+            redis,
+            ScannedPDFError("safra.pdf"),
+            whatsapp_jid=CHAT_JID,
+            whatsapp_message_id="w1",
+        )
+
+        assert reactions == ["❌"]
+        ((jid, text, quoted),) = notices["sent"]
+        assert jid == CHAT_JID
+        assert quoted == "w1"
+        assert "safra.pdf" in text and "scanned" in text
+        assert notices["saved"] == [(CHAT_JID, text)]
+        assert bug_reports == []
+        assert await redis.zcard(PDF_RETRY_KEY) == 0
+        assert await _pending_count(redis) == 0
+        assert len(await redis.xrange(PDF_DEAD_LETTER_KEY)) == 1
+
+    async def test_failed_notice_is_not_saved(
+        self, redis, settings_override, status_updates, reactions, notices, monkeypatch
+    ):
+        class _Broken:
+            async def send_text(self, *_a, **_kw):
+                raise RuntimeError("client down")
+
+        monkeypatch.setattr(pdf_consumer, "create_whatsapp_client", lambda **_kw: _Broken())
+        await self._run(
+            redis, ScannedPDFError("a.pdf"), whatsapp_jid=CHAT_JID, whatsapp_message_id="w1"
+        )
+
+        assert notices["saved"] == []
+        assert await _pending_count(redis) == 0  # still acked
+
+    async def test_kb_upload_sends_no_notice(
+        self, redis, settings_override, status_updates, reactions, notices
+    ):
+        await self._run(redis, ScannedPDFError("a.pdf"))
+
+        assert notices["sent"] == []
+
+    async def test_other_failures_send_no_notice(
+        self, redis, settings_override, status_updates, reactions, notices
+    ):
+        await self._run(
+            redis, ValueError("bad pdf"), whatsapp_jid=CHAT_JID, whatsapp_message_id="w1"
+        )
+
+        assert notices["sent"] == []

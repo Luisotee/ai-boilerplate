@@ -6,7 +6,7 @@ Detail behind the Docker and logging rules in the root `CLAUDE.md` / `AGENTS.md`
 
 - The three TS clients are multi-stage builds: `tsc` → `dist/` in a builder stage, production-only deps in the runtime stage, `USER node` (uid 1000), started with `node --import ./dist/instrument.js dist/main.js` so Sentry's ESM hooks register before `main.js`'s imports are linked (`main.js` still imports `./instrument.js`; it resolves to the same module and is not evaluated twice). **Type errors fail the image build**, so never add `|| true` to the build step.
 - The ai-api image runs as `appuser` (uid/gid 1000). Code and venv are root-owned/read-only, and the writable paths are `/app`, `/app/knowledge_base` and `/home/appuser/.cache` (`HF_HOME`, `EASYOCR_MODULE_PATH`, `TIKTOKEN_CACHE_DIR` for Docling/tiktoken models; the worker mounts the `model-cache` volume there).
-- The ai-api Dockerfile always installs `ffmpeg` (used by pydub for TTS/STT). `poppler-utils`, `tesseract-ocr` and `libmagic1` are installed only when `INSTALL_DOCLING=true` (build arg), so the default LlamaParse-only image stays lean. Docker Compose forwards `${INSTALL_DOCLING}` from the shell environment as a build arg.
+- The ai-api Dockerfile always installs `ffmpeg` (used by pydub for TTS/STT). `poppler-utils` too (the chat-PDF stand-in runs `pdftotext`); `tesseract-ocr` and `libmagic1` only when `INSTALL_DOCLING=true` (build arg), so the default LlamaParse-only image stays lean. Docker Compose forwards `${INSTALL_DOCLING}` from the shell environment as a build arg.
 
 ## Logging and shutdown (TS)
 

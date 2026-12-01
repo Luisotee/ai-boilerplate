@@ -41,6 +41,7 @@ import { handleTextMessage } from './handlers/text.js';
 import { transcribeAudioMessage } from './handlers/audio.js';
 import { extractImageData } from './handlers/image.js';
 import { extractDocumentData } from './handlers/document.js';
+import { chatPdfTooLargeText, isChatPdfTooLarge } from './utils/chat-pdf.js';
 import { handleMessageUpdate } from './handlers/message-events.js';
 import { sendFailureReaction } from './utils/reactions.js';
 import {
@@ -743,6 +744,30 @@ export async function initializeWhatsApp(): Promise<void> {
               whatsappLid,
             });
           } else {
+            // Over the chat PDF cap: refuse from the size WhatsApp announces, before
+            // downloading it (and again on the real size). Only for a PDF: any other
+            // type gets the "only PDFs" reply below, whatever its size.
+            const tooLargeReply = () =>
+              sendSerialized(msg.key.remoteJid!, { text: chatPdfTooLargeText() });
+            const announced = normalizedMessage.documentMessage.fileLength;
+            if (
+              normalizedMessage.documentMessage.mimetype === 'application/pdf' &&
+              isChatPdfTooLarge(
+                announced == null
+                  ? null
+                  : typeof announced === 'number'
+                    ? announced
+                    : announced.toNumber()
+              )
+            ) {
+              logger.info(
+                { size: String(announced) },
+                'PDF over the chat size cap, not downloaded'
+              );
+              await tooLargeReply();
+              continue;
+            }
+
             const documentData = await extractDocumentData(sock, msg);
             if (!documentData) {
               await sendFailureReaction(msg);
@@ -758,6 +783,12 @@ export async function initializeWhatsApp(): Promise<void> {
               await sendSerialized(msg.key.remoteJid!, {
                 text: 'Sorry, I can only process PDF documents at the moment.',
               });
+              continue;
+            }
+
+            if (isChatPdfTooLarge(documentData.buffer.length)) {
+              logger.info({ size: documentData.buffer.length }, 'PDF over the chat size cap');
+              await tooLargeReply();
               continue;
             }
 

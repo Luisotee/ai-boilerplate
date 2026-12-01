@@ -64,6 +64,20 @@ SELECT to_tsvector('kb_stem', 'licitação licitações não') || to_tsvector('k
 
 LlamaParse (cloud, primary) via the `llama-cloud` SDK, with an **optional** Docling fallback behind the `[docling]` extra. `PDF_PARSER` is `auto` | `llamaparse` | `docling`. In `auto` mode LlamaParse runs when `LLAMA_CLOUD_API_KEY` is set and falls back to Docling on any parser error *if* the extra is installed.
 
+### Chat PDFs: the pdftotext stand-in
+
+A **chat** PDF (`is_conversation_scoped`; never a knowledge-base upload) can be read by a local `pdftotext`/`pdfinfo` (poppler-utils, always in the image) stand-in, `pdf_standin.py`, when LlamaParse is the parser that would run (`llamaparse`, or `auto` with a key, or `auto` with no key and no Docling). `PDF_PARSER=docling` and the `auto` Docling fallback are untouched. It is used when:
+
+- the PDF is over `CHAT_PDF_LLAMAPARSE_MAX_PAGES` (30) pages or `CHAT_PDF_LLAMAPARSE_MAX_MB` (20) MB (LlamaParse is not called at all);
+- LlamaParse fails recoverably (HTTP 402 no credits, 408/429/5xx, timeout, transport error), and Docling is not the fallback;
+- there is no LlamaParse key and no Docling.
+
+It reads at most `CHAT_PDF_STANDIN_MAX_PAGES` (100) pages and `CHAT_PDF_STANDIN_MAX_CHARS` (400,000 chars), in a child process capped by `ulimit -v/-t`, a wall-clock timeout and a stdout byte cap, one parse at a time per worker. `CHAT_PDF_STANDIN_ENABLED=false` turns it off. All five settings are hot (`PATCH /admin/settings`).
+
+- **Scans**: a PDF with no text layer fails clearly (`ScannedPDFError`): no retry, no bug report, and the user gets a reply saying the PDF is scanned (no Gemini fallback). A transient LlamaParse error on a scan keeps the queue retry, because LlamaParse OCRs scans.
+- **Approximate reading**: the document gets `doc_metadata.parser_mode = "standin"` (plus `fallback_reason`, `truncated`, `total_pages`), and `search_knowledge_base` adds a caveat under the document line so the model says tables, figures and scans may be missing.
+- **Size cap**: a chat PDF over `CHAT_PDF_MAX_MB` (20) is refused by each client with a reply, and by `POST /chat/enqueue` with 413.
+
 ### LlamaParse credit check (KB uploads only)
 
 `llama_credits.py` reads the organization's credits live (`GET /api/v1/organizations`, then `/organizations/{id}/usage`, summing `remaining_balance` over the credit lists under `usage`; cached 60 s, 5 s timeout, US endpoint like the parser; one pool for every bot using the key). Any error or odd answer means unknown: the check is skipped, logged once (fail-open), and a real LlamaParse 402 stays the backstop. A KB PDF needs `pages x credits per page` (`LLAMAPARSE_TIER`: 1 / 3 / 10 / 45), with `LLAMA_CREDITS_RESERVE` (hot) kept free; pages are counted locally with `pypdf`.

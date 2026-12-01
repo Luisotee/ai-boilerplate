@@ -250,6 +250,45 @@ REGISTRY: tuple[SettingSpec, ...] = (
         "knowledge_base",
         "Hours a conversation-scoped PDF is retained before cleanup.",
     ),
+    SettingSpec(
+        "chat_pdf_standin_enabled",
+        "bool",
+        True,
+        "knowledge_base",
+        "Chat PDFs only: when LlamaParse is the parser that would run, read a PDF it "
+        "cannot or should not read (too big, or LlamaParse failing / out of credits) "
+        "with the free local pdftotext instead. Text layer only, first pages only. "
+        "Never used for the knowledge base or with PDF_PARSER=docling.",
+    ),
+    SettingSpec(
+        "chat_pdf_llamaparse_max_pages",
+        "int",
+        True,
+        "knowledge_base",
+        "Chat PDFs with more pages than this skip LlamaParse (no credits spent) and "
+        "go to the local stand-in reader.",
+    ),
+    SettingSpec(
+        "chat_pdf_llamaparse_max_mb",
+        "int",
+        True,
+        "knowledge_base",
+        "Chat PDFs bigger than this many MB skip LlamaParse and go to the local stand-in reader.",
+    ),
+    SettingSpec(
+        "chat_pdf_standin_max_pages",
+        "int",
+        True,
+        "knowledge_base",
+        "Most pages the local stand-in reader takes from a chat PDF (the first ones).",
+    ),
+    SettingSpec(
+        "chat_pdf_standin_max_chars",
+        "int",
+        True,
+        "knowledge_base",
+        "Most characters the local stand-in reader keeps from a chat PDF, cut at a page boundary.",
+    ),
     # --- Hot: model ---
     SettingSpec(
         "gemini_model",

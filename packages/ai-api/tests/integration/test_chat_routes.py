@@ -1157,6 +1157,59 @@ class TestEnqueueAlbum:
         assert [data for data, _ in stored] == ["aGk=", "aG8="]
 
 
+class TestChatPdfSizeCap:
+    @patch("ai_api.main.init_db")
+    @patch("ai_api.main.get_arq_redis", new_callable=AsyncMock)
+    @patch("ai_api.main.cleanup_expired_documents")
+    async def test_oversized_pdf_is_413_and_the_dedup_claim_is_released(
+        self, mock_cleanup, mock_redis, mock_init_db
+    ):
+        import base64
+
+        import fakeredis
+
+        from ai_api.config import settings
+
+        fake = fakeredis.FakeAsyncRedis()
+        user = make_user(whatsapp_jid=TEST_JID)
+        saved = make_conversation_message(role="user", content="x")
+        body = {
+            "whatsapp_jid": TEST_JID,
+            "message": "read this",
+            "conversation_type": "private",
+            "whatsapp_message_id": "WAMID-BIG",
+            "document_data": base64.b64encode(b"x" * (2 * 1024 * 1024 + 1)).decode(),
+            "document_mimetype": "application/pdf",
+            "document_filename": "big.pdf",
+        }
+        with (
+            _patch_whitelist(),
+            patch.object(settings, "chat_pdf_max_mb", 2),
+            patch("ai_api.routes.chat.get_redis_client", _fake_redis_client(fake)),
+            patch("ai_api.routes.chat.get_or_create_user", return_value=user),
+            patch("ai_api.routes.chat._record_client"),
+            patch("ai_api.routes.chat.create_embedding_service", return_value=None),
+            patch("ai_api.routes.chat.save_message", return_value=saved),
+            patch("ai_api.routes.chat.add_message_to_stream", new_callable=AsyncMock) as mock_xadd,
+        ):
+            app = _get_app_with_db_override(_make_mock_db())
+            try:
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    response = await client.post("/chat/enqueue", json=body, headers=AUTH_HEADERS)
+                    from ai_api.services.dedup import claim_inbound
+
+                    # Released: a redelivery of the same message id can claim again.
+                    assert await claim_inbound(fake, TEST_JID, "WAMID-BIG") is True
+            finally:
+                _cleanup_overrides()
+
+        assert response.status_code == 413
+        assert "Maximum: 2 MB" in response.json()["detail"]
+        mock_xadd.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # Reply images: media on GET /chat/job/{id} and GET /chat/job/{id}/media/{i}
 # ---------------------------------------------------------------------------

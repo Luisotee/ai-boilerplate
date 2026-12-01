@@ -2,11 +2,13 @@ import type { TelegramContext } from '../bot.js';
 import { logger } from '../logger.js';
 import * as telegramApi from '../services/telegram-api.js';
 import { isFileTooBigError } from './util.js';
+import { isChatPdfTooLarge } from '../utils/chat-pdf.js';
 
 export type DocExtraction =
   | { kind: 'ok'; data: string; mimetype: string; filename: string }
   | { kind: 'wrong-type'; mimetype: string }
   | { kind: 'too-large' }
+  | { kind: 'over-chat-limit' }
   | { kind: 'download-error' };
 
 /**
@@ -29,8 +31,15 @@ export async function extractDocumentData(ctx: TelegramContext): Promise<DocExtr
     return { kind: 'wrong-type', mimetype };
   }
 
+  // Over the chat PDF cap (CHAT_PDF_MAX_MB): refuse from the announced size, before downloading.
+  if (isChatPdfTooLarge(doc.file_size)) {
+    logger.warn({ fileId: doc.file_id, filename, size: doc.file_size }, 'PDF over the chat cap');
+    return { kind: 'over-chat-limit' };
+  }
+
   try {
     const { buffer } = await telegramApi.downloadFile(doc.file_id);
+    if (isChatPdfTooLarge(buffer.length)) return { kind: 'over-chat-limit' };
 
     logger.info(
       { fileId: doc.file_id, mimetype, filename, size: buffer.length },
