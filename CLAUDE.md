@@ -138,11 +138,11 @@ Work is tracked in **Devflow**, project **`CHATBOTS`** (org Terra Krya), through
 
 ## Related Projects
 
-Sibling repos under `/home/ubuntu/projects/` have their own authoritative `CLAUDE.md` / `AGENTS.md`; this file's rules don't carry over.
+Sibling repos (castanha-bot, curupira-bot, fleetview) have their own authoritative `CLAUDE.md` / `AGENTS.md`; this file's rules don't carry over. Where their checkouts are on the user's machine comes from the agent-mesh guidance in your context (`mesh guidance`).
 
 **Peer projects** (agent-mesh group `chatbots`): six open-source bots that solved our problems before. Ask them before designing; who knows what: `docs/peers.md`.
 
-- **Run or resume a peer agent in that repo** (Antigravity `agy` or Claude Code `claude`) instead of editing its files from here, so its own rules, skills and hooks apply and the user can resume it: `cd /home/ubuntu/projects/<repo> && agy -c -p "<prompt>" --dangerously-skip-permissions` or `cd /home/ubuntu/projects/<repo> && claude -c -p "<prompt>" --dangerously-skip-permissions`. **Always pass `--dangerously-skip-permissions`**, resumed (`-c -p`) or new (`-p`), because headless print mode needs it to auto-approve tools. Drop `-c` for a fresh session (`agy` needs one when an open TUI holds the latest conversation's lock); in `agy`, `send_message` to an open session's conversation ID queues into its inbox
+- **Run or resume a peer agent in that repo** (Antigravity `agy` or Claude Code `claude`, headless with `-p`) instead of editing its files from here, so its own rules, skills and hooks apply and the user can resume it. The folder and the exact headless recipe (flags, resuming) are in the agent-mesh guidance, not in this repo
 - **curupira-bot**: fire-alert fork (municipality subscriptions, `fire_poller/`, persona "Curupira"). Features often start here and get ported back (the shared-group tools, `get_chat_history`)
 - **castanha-bot**: Brazil-nut price fork (external *cadeia-produtiva* platform via `cadeia` tools, weekly recap, Portuguese commands like `/regiao`, no Telegram client)
 - **fleetview**: Next.js 16 control plane for the fleet, not a fork. It keeps an encrypted registry of bots (base URL + `X-API-Key`) and calls each bot's `/admin/*`, `/health` and `/knowledge-base/*` server-side. **Its Zod schemas mirror `routes/admin.py`, `schemas.py` and the `runtime_config.py` REGISTRY strictly** (only health is lenient). Renaming or removing a field, route or setting attribute (`hot`/`secret`/`choices`) breaks the dashboard for every bot, and so does a new value in a closed enum (setting `type`, KB status, QR `status`, `conversation_type`, broadcast enums). A new field is safe (unknown keys are stripped)
