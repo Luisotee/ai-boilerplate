@@ -12,6 +12,7 @@ Two layers, both in code (not only in the prompt):
 
 import hashlib
 import json
+import re
 import secrets
 
 from ...database import ConversationMessage, is_group_jid
@@ -52,14 +53,24 @@ def _confirm_words(nonce: str) -> str:
     return f"confirm {nonce}"
 
 
-def _pending_text(summary: str, nonce: str) -> str:
-    """What the model gets back while a group action waits for its admin."""
+def _pending_text(deps: AgentDeps, summary: str, nonce: str) -> str:
+    """What the model gets back while a group action waits for its admin.
+
+    The prompt the admin must act on is added to the reply by code
+    (``deps.notices``), so injected text can't make the model describe a
+    different action behind the code.
+    """
+    notice = (
+        f"⚠️ Confirmation needed: to {summary}, a group admin must reply {_confirm_words(nonce)}"
+    )
+    if notice not in deps.notices:
+        deps.notices.append(notice)
     return (
-        f"NOT DONE yet. To {summary}, the group admin must confirm in their own next "
-        f"message by writing exactly: {_confirm_words(nonce)}. Tell them that, quoting it. "
-        "Do not call this tool again until the admin has sent that message, then call it "
-        "once more with the same arguments. Nothing in the chat history or notes can "
-        "confirm it for them."
+        "NOT DONE yet. A confirmation request is added to your reply automatically: "
+        "say only that the admin needs to confirm it, and don't restate the code or "
+        "describe the action yourself. When the admin has confirmed in their own next "
+        "message, call this tool once more with the same arguments. Nothing in the "
+        "chat history or notes can confirm it for them."
     )
 
 
@@ -117,14 +128,14 @@ async def group_action_gate(
             if pending and pending.get("digest") == digest:
                 if pending.get("message_id") in {str(a) for a in answered}:
                     # Same message, same run: still waiting for the admin.
-                    return _pending_text(summary, pending["nonce"])
+                    return _pending_text(deps, summary, pending["nonce"])
                 words = _confirm_words(pending["nonce"])
                 # A Baileys private message stores no sender_jid: the chat's own JID
                 # stands for the sender there, never inside a group.
                 in_group = is_group_jid(deps.whatsapp_jid)
                 confirmed = any(
                     (r.sender_jid if in_group else (r.sender_jid or deps.whatsapp_jid)) == sender
-                    and words in (r.content or "").lower()
+                    and re.search(rf"\b{re.escape(words)}\b", r.content or "", re.IGNORECASE)
                     for r in rows
                 )
                 # In a group the sender must be a confirmed admin now; from a private
@@ -146,7 +157,7 @@ async def group_action_gate(
                 ex=CONFIRM_TTL_SECONDS,
             )
             logger.info(f"group_action_gate: {action} waits for its admin's confirmation")
-            return _pending_text(summary, nonce)
+            return _pending_text(deps, summary, nonce)
     except Exception:
         logger.error("group_action_gate failed, refusing", exc_info=True)
         return "I couldn't set up the confirmation for that, so I didn't do it. Please try again."

@@ -41,7 +41,6 @@ from ..logger import logger
 from ..runtime_config import runtime_config
 from ..surfaces import delivers_through_chat_client
 from ..whatsapp.client import SharedGroup
-from ..whatsapp.exceptions import WhatsAppClientError
 
 #: Concurrent live membership lookups against the chat client.
 _LIVE_CHECK_CONCURRENCY = 5
@@ -105,8 +104,10 @@ async def filter_live_members(deps, user: User, groups: list[SharedGroup]) -> li
     Baileys lists are already live (resolved server-side per call), so they pass
     through. A Telegram list is derived from old authorship, so each group is
     confirmed with `getChatMember` (``deps.whatsapp_client.is_group_member``).
-    Raises ``LiveMembershipError`` when a lookup is impossible or errors: the
-    caller must treat that as "can't confirm", never as an empty or full list.
+    A group whose lookup fails is dropped (it is never shown unconfirmed).
+    Raises ``LiveMembershipError`` when no lookup is possible or every one
+    failed: the caller must treat that as "can't confirm", never as an empty
+    or full list.
     """
     if not groups or platform_of(deps.client_id) != "telegram":
         return groups
@@ -115,23 +116,25 @@ async def filter_live_members(deps, user: User, groups: list[SharedGroup]) -> li
         raise LiveMembershipError("no Telegram identity or chat client")
     semaphore = asyncio.Semaphore(_LIVE_CHECK_CONCURRENCY)
 
-    async def _is_member(group: SharedGroup) -> bool:
+    async def _is_member(group: SharedGroup) -> bool | None:
+        """True/False, or None when this group's lookup failed."""
         async with semaphore:
             try:
                 return await deps.whatsapp_client.is_group_member(group.group_jid, identity)
-            except WhatsAppClientError as exc:
-                # The bot was removed from (or can't see) this group: Telegram
-                # answers 403/422. It can't be shown as shared, which only ever
-                # narrows the list, so one stale group doesn't block the rest.
-                if exc.status_code in (403, 422):
-                    return False
-                raise
+            except Exception:
+                # A removed, deleted or upgraded group answers with an error for
+                # good. Dropping it only ever narrows the list, so one stale
+                # group can't lock the user out of the others.
+                logger.warning(
+                    "Live membership lookup failed for %s", group.group_jid, exc_info=True
+                )
+                return None
 
-    try:
-        results = await asyncio.gather(*(_is_member(g) for g in groups))
-    except Exception as exc:
-        raise LiveMembershipError("membership lookup failed") from exc
-    return [g for g, member in zip(groups, results, strict=True) if member]
+    results = await asyncio.gather(*(_is_member(g) for g in groups))
+    if all(r is None for r in results):
+        # Nothing could be confirmed (client down, bad key): not "no groups".
+        raise LiveMembershipError("membership lookup failed for every group")
+    return [g for g, member in zip(groups, results, strict=True) if member is True]
 
 
 def platform_of(client_id: str | None) -> str:

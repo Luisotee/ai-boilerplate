@@ -234,10 +234,12 @@ async def manage_scheduled_tasks(
                 {
                     "action": action,
                     "kind": kind,
-                    "schedule": schedule,
-                    "text": text,
+                    # Whitespace/case-insensitive: the model re-sending the same
+                    # task slightly reworded must not need a new code.
+                    "schedule": " ".join((schedule or "").lower().split()),
+                    "text": " ".join((text or "").lower().split()),
                     "task_id": task_id,
-                    "group_name": group_name,
+                    "group_name": (group_name or "").strip().lower(),
                 },
                 f"{what} for this group",
                 force=True,

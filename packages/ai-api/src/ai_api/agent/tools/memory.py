@@ -187,7 +187,9 @@ async def memory(ctx: RunContext[AgentDeps], operations: list[MemoryOperation]) 
             pending = await group_action_gate(
                 ctx.deps,
                 "memory",
-                {"operations": [op.model_dump() for op in operations]},
+                # The resulting document, not the operations: the model re-sending
+                # the same edit worded differently must not need a new code.
+                {"content": content},
                 "remove most of this group's memory",
             )
             if pending:

@@ -386,6 +386,9 @@ async def process_chat_job_direct(
             # uniform for a user linked across WhatsApp and the web; only a
             # web-only `web:` user keeps Markdown (`stores_markdown`), or its
             # replayed history would teach the model WhatsApp's `*bold*`.
+            if agent_deps.notices:
+                # Written by code (a pending admin confirmation), never by the model.
+                full_response = "\n\n".join([full_response, *agent_deps.notices]).strip()
             delivered = render_reply(
                 full_response, renders_markdown(surface_of(client_id, whatsapp_jid))
             )

@@ -95,17 +95,17 @@ services:
         condition: service_healthy
     networks:
       - aiagent-network
-
-    # ============== Application Services ==============
-
-    # All application services use env_file to inherit variables from .env.
-    # The explicit 'environment' block below only contains container-specific
-    # overrides (e.g. DATABASE_URL with Docker hostname instead of localhost).
-    # Any variable in .env is automatically available; environment > env_file.
     deploy:
       resources:
         limits:
           pids: 128
+
+  # ============== Application Services ==============
+
+  # All application services use env_file to inherit variables from .env.
+  # The explicit 'environment' block below only contains container-specific
+  # overrides (e.g. DATABASE_URL with Docker hostname instead of localhost).
+  # Any variable in .env is automatically available; environment > env_file.
 
   api:
     image: ${SERVICE_NAME:-aiagent}-api:latest

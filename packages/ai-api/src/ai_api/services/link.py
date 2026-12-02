@@ -123,14 +123,21 @@ async def generate_link_code(redis: Redis, user_id: str, platform: Platform) -> 
 
 
 async def _is_locked(redis: Redis, user_id: str) -> bool:
-    """Whether this redeemer, or redemption as a whole, is locked out."""
-    for key, limit in (
-        (_FAIL_USER_KEY.format(user_id=user_id), LINK_FAIL_LIMIT),
-        (_FAIL_ALL_KEY, LINK_GLOBAL_FAIL_LIMIT),
-    ):
-        raw = await redis.get(key)
-        if raw is not None and int(raw) >= limit:
-            return True
+    """Whether this redeemer is locked out.
+
+    Per redeemer: 5 failures lock them. Fleet-wide breaker: once over
+    LINK_GLOBAL_FAIL_LIMIT invalid codes were tried in the window, a redeemer who
+    has ALREADY failed once is locked too, so many accounts guessing at once get
+    one attempt each, while someone who hasn't failed (an honest first try) is
+    never refused because of other people's guesses.
+    """
+    raw = await redis.get(_FAIL_USER_KEY.format(user_id=user_id))
+    failures = int(raw) if raw is not None else 0
+    if failures >= LINK_FAIL_LIMIT:
+        return True
+    if failures >= 1:
+        global_raw = await redis.get(_FAIL_ALL_KEY)
+        return global_raw is not None and int(global_raw) >= LINK_GLOBAL_FAIL_LIMIT
     return False
 
 

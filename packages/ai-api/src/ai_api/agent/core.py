@@ -57,6 +57,9 @@ class AgentDeps:
     #: Every saved user message this run answers (several for a merged burst),
     #: oldest first; `group_action_gate` reads the admin's confirmation here.
     answered_message_ids: list[str] = field(default_factory=list)
+    #: Plain lines the processor appends to this run's reply, written by code so
+    #: the model can't reword them (the confirmation prompt of `group_action_gate`).
+    notices: list[str] = field(default_factory=list)
     #: Images to send after this run's text, in the current chat only. The
     #: processor merges them with the `![caption](https://…)` directives in the
     #: reply; a tool that produces an image URL can append here instead of
