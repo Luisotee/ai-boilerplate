@@ -33,6 +33,17 @@ LINK_CODE_TTL_SECONDS = 600  # 10 minutes
 _CODE_KEY = "link:code:{code}"
 _USER_KEY = "link:user:{user_id}"
 
+#: Guessing defence for the 6-digit code. Failed redemptions are counted per
+#: redeemer (lockout) and across everyone (a breaker against many accounts
+#: guessing at once; a wrong guess has no known code owner to count against).
+LINK_FAIL_LIMIT = 5
+LINK_FAIL_WINDOW_SECONDS = 900  # 15 minutes
+LINK_GLOBAL_FAIL_LIMIT = 100
+LINK_GLOBAL_WINDOW_SECONDS = 600  # 10 minutes
+_FAIL_USER_KEY = "link:fail:user:{user_id}"
+_FAIL_ALL_KEY = "link:fail:all"
+_MAX_CODE_ATTEMPTS = 10  # regenerations when a fresh code collides with a live one
+
 #: "web" is a `web:` row of the OpenAI-compatible API (services/api_keys.py).
 #: It is always the orphan of a merge: the WhatsApp/Telegram row is kept and the
 #: web row's keys move to it.
@@ -65,6 +76,7 @@ ERROR_ALREADY_LINKED = "ALREADY_LINKED"
 ERROR_SAME_USER = "SAME_USER"
 ERROR_SOURCE_GONE = "SOURCE_GONE"
 ERROR_MERGE_FAILED = "MERGE_FAILED"
+ERROR_LOCKED = "LOCKED"
 
 
 def platform_for_jid(jid: str) -> Platform:
@@ -84,20 +96,110 @@ def _generate_code() -> str:
 async def generate_link_code(redis: Redis, user_id: str, platform: Platform) -> str:
     """Create a one-time link code for `user_id`. Returns the 6-digit code.
 
-    Overwrites any existing code for the same user (last-write-wins).
+    A new code replaces this user's own previous one, and never overwrites
+    another user's live code: it is stored with SET NX and regenerated on a
+    collision.
     """
-    # Invalidate any prior code for this user so old codes can't be reused.
+    # Invalidate any prior code for this user so old codes can't be reused —
+    # only while it still names this user.
     prior = await redis.get(_USER_KEY.format(user_id=user_id))
     if prior is not None:
         prior_code = prior.decode() if isinstance(prior, bytes) else prior
-        await redis.delete(_CODE_KEY.format(code=prior_code))
+        prior_key = _CODE_KEY.format(code=prior_code)
+        prior_payload = await redis.get(prior_key)
+        if prior_payload is not None:
+            text = prior_payload.decode() if isinstance(prior_payload, bytes) else prior_payload
+            if text.split("|", 1)[0] == user_id:
+                await redis.delete(prior_key)
 
-    code = _generate_code()
     payload = f"{user_id}|{platform}"
-    await redis.setex(_CODE_KEY.format(code=code), LINK_CODE_TTL_SECONDS, payload)
-    await redis.setex(_USER_KEY.format(user_id=user_id), LINK_CODE_TTL_SECONDS, code)
-    logger.info(f"Generated link code for user {user_id} ({platform})")
-    return code
+    for _ in range(_MAX_CODE_ATTEMPTS):
+        code = _generate_code()
+        if await redis.set(_CODE_KEY.format(code=code), payload, nx=True, ex=LINK_CODE_TTL_SECONDS):
+            await redis.set(_USER_KEY.format(user_id=user_id), code, ex=LINK_CODE_TTL_SECONDS)
+            logger.info(f"Generated link code for user {user_id} ({platform})")
+            return code
+    raise RuntimeError("could not allocate a free link code")
+
+
+async def _is_locked(redis: Redis, user_id: str) -> bool:
+    """Whether this redeemer is locked out.
+
+    Per redeemer: 5 failures lock them. Fleet-wide breaker: once over
+    LINK_GLOBAL_FAIL_LIMIT invalid codes were tried in the window, a redeemer who
+    has ALREADY failed once is locked too, so many accounts guessing at once get
+    one attempt each, while someone who hasn't failed (an honest first try) is
+    never refused because of other people's guesses.
+    """
+    raw = await redis.get(_FAIL_USER_KEY.format(user_id=user_id))
+    failures = int(raw) if raw is not None else 0
+    if failures >= LINK_FAIL_LIMIT:
+        return True
+    if failures >= 1:
+        global_raw = await redis.get(_FAIL_ALL_KEY)
+        return global_raw is not None and int(global_raw) >= LINK_GLOBAL_FAIL_LIMIT
+    return False
+
+
+async def _record_failure(redis: Redis, user_id: str) -> None:
+    """Count one failed redemption (INCR + EXPIRE NX in one transaction, so a
+    counter never lacks an expiry, which would be a permanent lock)."""
+    for key, window in (
+        (_FAIL_USER_KEY.format(user_id=user_id), LINK_FAIL_WINDOW_SECONDS),
+        (_FAIL_ALL_KEY, LINK_GLOBAL_WINDOW_SECONDS),
+    ):
+        # One MULTI/EXEC: the counter can never exist without its expiry.
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.incr(key)
+            pipe.expire(key, window, nx=True)
+            await pipe.execute()
+
+
+async def consume_link_code(
+    db: Session,
+    redis: Redis,
+    code: str,
+    current_user_id: str,
+    current_platform: Platform,
+) -> LinkResult:
+    """Redeem `code` with the guessing lockout; see `_consume_link_code`.
+
+    Every failure (not a database error) counts against the redeemer, so a
+    probe that finds a live code but trips a rule is no cheaper than a wrong
+    guess. A locked redeemer is refused before the code is even looked up.
+    """
+    if await _is_locked(redis, current_user_id):
+        return LinkResult(
+            success=False,
+            error=ERROR_LOCKED,
+            message="Too many failed link attempts. Please try again in a few minutes.",
+        )
+    result = await _consume_link_code(db, redis, code, current_user_id, current_platform)
+    if result.success:
+        await redis.delete(_FAIL_USER_KEY.format(user_id=current_user_id))
+    elif result.error != ERROR_MERGE_FAILED:
+        await _record_failure(redis, current_user_id)
+    return result
+
+
+async def _claim_code(redis: Redis, code: str) -> bool:
+    """Take the code for this redemption: exactly one concurrent redeemer wins."""
+    return await redis.delete(_CODE_KEY.format(code=code)) == 1
+
+
+async def _restore_code(redis: Redis, code: str, payload: str) -> None:
+    """Put a claimed code back after a failed merge, so "try again" still works.
+    NX: it never overwrites a code minted in the meantime."""
+    await redis.set(_CODE_KEY.format(code=code), payload, nx=True, ex=LINK_CODE_TTL_SECONDS)
+
+
+def _invalid_code_result() -> LinkResult:
+    return LinkResult(
+        success=False,
+        error=ERROR_INVALID_CODE,
+        message="That link code is invalid or has expired. "
+        "Run `/link` on the other platform to get a fresh code.",
+    )
 
 
 def is_already_linked(user: User) -> bool:
@@ -109,7 +211,7 @@ def is_already_linked(user: User) -> bool:
     )
 
 
-async def consume_link_code(
+async def _consume_link_code(
     db: Session,
     redis: Redis,
     code: str,
@@ -126,12 +228,7 @@ async def consume_link_code(
     """
     raw = await redis.get(_CODE_KEY.format(code=code))
     if raw is None:
-        return LinkResult(
-            success=False,
-            error=ERROR_INVALID_CODE,
-            message="That link code is invalid or has expired. "
-            "Run `/link` on the other platform to get a fresh code.",
-        )
+        return _invalid_code_result()
 
     payload = raw.decode() if isinstance(raw, bytes) else raw
     try:
@@ -177,10 +274,13 @@ async def consume_link_code(
 
     if "web" in (source_platform, current_platform):
         web_user, kept = (source, target) if source_platform == "web" else (target, source)
+        if not await _claim_code(redis, code):
+            return _invalid_code_result()
         result = _merge_web_user(db, web_user, kept)
         if result.success:
-            await redis.delete(_CODE_KEY.format(code=code))
             await redis.delete(_USER_KEY.format(user_id=source_user_id))
+        else:
+            await _restore_code(redis, code, payload)
         return result
 
     if is_already_linked(source) or is_already_linked(target):
@@ -199,6 +299,10 @@ async def consume_link_code(
 
     # The Telegram orphan row currently stores its tg: JID in whatsapp_jid.
     telegram_jid_value = telegram_user.whatsapp_jid
+
+    # Take the code before merging: of two concurrent redemptions only one wins.
+    if not await _claim_code(redis, code):
+        return _invalid_code_result()
 
     # Merge: keep the WhatsApp row, attach Telegram identity, drop the orphan.
     # Rollback on commit failure (e.g. unique-constraint race on telegram_jid)
@@ -223,6 +327,7 @@ async def consume_link_code(
         db.commit()
     except Exception as exc:
         db.rollback()
+        await _restore_code(redis, code, payload)
         logger.exception(
             f"Failed to merge link for source={source_user_id} target={current_user_id}: {exc}"
         )
@@ -232,8 +337,7 @@ async def consume_link_code(
             message="Sorry, linking failed due to a database error. Please try again.",
         )
 
-    # Clean up Redis state.
-    await redis.delete(_CODE_KEY.format(code=code))
+    # Clean up Redis state (the code itself was taken by `_claim_code`).
     await redis.delete(_USER_KEY.format(user_id=source_user_id))
 
     logger.info(

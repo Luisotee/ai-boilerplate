@@ -76,7 +76,7 @@ async function start() {
   app.addHook('onRequest', async (request, reply) => {
     if (
       request.url.startsWith('/health') ||
-      request.url.startsWith('/docs') ||
+      (config.docsEnabled && request.url.startsWith('/docs')) ||
       request.url.startsWith('/webhook')
     ) {
       return;
@@ -101,40 +101,43 @@ async function start() {
       hasValidApiKey(req.headers['x-api-key'], config.telegramApiKey),
   });
 
-  await app.register(FastifySwagger, {
-    openapi: {
-      openapi: '3.0.3',
-      info: {
-        title: 'Telegram Bot Client API',
-        description: 'REST API for Telegram messaging via grammY + Bot API',
-        version: '1.0.0',
-      },
-      servers: [{ url: `http://localhost:${config.server.port}`, description: 'Development' }],
-      tags: [
-        { name: 'Health', description: 'Health check endpoints' },
-        { name: 'Webhook', description: 'Telegram webhook endpoints' },
-        { name: 'Messaging', description: 'Text messaging, reactions, typing' },
-        { name: 'Media', description: 'Platform-specific media (location/contact are 501)' },
-      ],
-      components: {
-        securitySchemes: {
-          ApiKeyAuth: {
-            type: 'apiKey',
-            in: 'header',
-            name: 'X-API-Key',
-            description: 'API key for authentication',
+  // Swagger UI + OpenAPI JSON are unauthenticated: only when API_DOCS_ENABLED=true.
+  if (config.docsEnabled) {
+    await app.register(FastifySwagger, {
+      openapi: {
+        openapi: '3.0.3',
+        info: {
+          title: 'Telegram Bot Client API',
+          description: 'REST API for Telegram messaging via grammY + Bot API',
+          version: '1.0.0',
+        },
+        servers: [{ url: `http://localhost:${config.server.port}`, description: 'Development' }],
+        tags: [
+          { name: 'Health', description: 'Health check endpoints' },
+          { name: 'Webhook', description: 'Telegram webhook endpoints' },
+          { name: 'Messaging', description: 'Text messaging, reactions, typing' },
+          { name: 'Media', description: 'Platform-specific media (location/contact are 501)' },
+        ],
+        components: {
+          securitySchemes: {
+            ApiKeyAuth: {
+              type: 'apiKey',
+              in: 'header',
+              name: 'X-API-Key',
+              description: 'API key for authentication',
+            },
           },
         },
+        security: [{ ApiKeyAuth: [] }],
       },
-      security: [{ ApiKeyAuth: [] }],
-    },
-    transform: createMixedSchemaTransform(),
-  });
+      transform: createMixedSchemaTransform(),
+    });
 
-  await app.register(FastifySwaggerUI, {
-    routePrefix: '/docs',
-    uiConfig: { docExpansion: 'list', deepLinking: false },
-  });
+    await app.register(FastifySwaggerUI, {
+      routePrefix: '/docs',
+      uiConfig: { docExpansion: 'list', deepLinking: false },
+    });
+  }
 
   // Register grammY update dispatch BEFORE the webhook route (or the poll loop)
   // starts accepting updates — otherwise early deliveries have no handlers.
@@ -201,7 +204,10 @@ async function start() {
 
   app.log.info('='.repeat(60));
   app.log.info(`Telegram client listening on http://${config.server.host}:${config.server.port}`);
-  app.log.info(`API Docs: http://localhost:${config.server.port}/docs`);
+  if (config.docsEnabled) {
+    app.log.info(`API Docs: http://localhost:${config.server.port}/docs`);
+    app.log.info(`OpenAPI JSON: http://localhost:${config.server.port}/docs/json`);
+  }
   if (polling) {
     app.log.info(
       { concurrency: config.telegram.concurrency },

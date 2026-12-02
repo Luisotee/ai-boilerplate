@@ -256,6 +256,7 @@ async def process_chat_job_direct(
                 is_group_admin=is_group_admin,
                 job_id=job_id,
                 user_message_id=user_message_id,
+                answered_message_ids=[str(i) for i in answered_ids],
             )
 
             # Step 4: Format message with sender name for group context
@@ -385,6 +386,9 @@ async def process_chat_job_direct(
             # uniform for a user linked across WhatsApp and the web; only a
             # web-only `web:` user keeps Markdown (`stores_markdown`), or its
             # replayed history would teach the model WhatsApp's `*bold*`.
+            if agent_deps.notices:
+                # Written by code (a pending admin confirmation), never by the model.
+                full_response = "\n\n".join([full_response, *agent_deps.notices]).strip()
             delivered = render_reply(
                 full_response, renders_markdown(surface_of(client_id, whatsapp_jid))
             )

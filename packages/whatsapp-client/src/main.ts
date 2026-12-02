@@ -107,7 +107,10 @@ async function start() {
 
   // API Key authentication hook
   app.addHook('onRequest', async (request, reply) => {
-    if (request.url.startsWith('/health') || request.url.startsWith('/docs')) {
+    if (
+      request.url.startsWith('/health') ||
+      (config.docsEnabled && request.url.startsWith('/docs'))
+    ) {
       return;
     }
     if (!hasValidApiKey(request.headers['x-api-key'], config.whatsappApiKey)) {
@@ -138,46 +141,49 @@ async function start() {
     },
   });
 
-  // Register Swagger for OpenAPI docs
-  await app.register(FastifySwagger, {
-    openapi: {
-      openapi: '3.0.3',
-      info: {
-        title: 'WhatsApp REST API',
-        description: 'REST API for WhatsApp messaging via Baileys',
-        version: '1.0.0',
-      },
-      servers: [{ url: `http://localhost:${config.server.port}`, description: 'Development' }],
-      tags: [
-        { name: 'Health', description: 'Health check endpoints' },
-        { name: 'Messaging', description: 'Text messaging, reactions, typing' },
-        { name: 'Media', description: 'Images, videos, documents, audio' },
-        { name: 'Operations', description: 'Edit, delete, forward messages' },
-        { name: 'Groups', description: 'Groups shared by the bot and a user' },
-      ],
-      components: {
-        securitySchemes: {
-          ApiKeyAuth: {
-            type: 'apiKey',
-            in: 'header',
-            name: 'X-API-Key',
-            description: 'API key for authentication',
+  // Swagger UI + OpenAPI JSON are unauthenticated: only when API_DOCS_ENABLED=true.
+  if (config.docsEnabled) {
+    // Register Swagger for OpenAPI docs
+    await app.register(FastifySwagger, {
+      openapi: {
+        openapi: '3.0.3',
+        info: {
+          title: 'WhatsApp REST API',
+          description: 'REST API for WhatsApp messaging via Baileys',
+          version: '1.0.0',
+        },
+        servers: [{ url: `http://localhost:${config.server.port}`, description: 'Development' }],
+        tags: [
+          { name: 'Health', description: 'Health check endpoints' },
+          { name: 'Messaging', description: 'Text messaging, reactions, typing' },
+          { name: 'Media', description: 'Images, videos, documents, audio' },
+          { name: 'Operations', description: 'Edit, delete, forward messages' },
+          { name: 'Groups', description: 'Groups shared by the bot and a user' },
+        ],
+        components: {
+          securitySchemes: {
+            ApiKeyAuth: {
+              type: 'apiKey',
+              in: 'header',
+              name: 'X-API-Key',
+              description: 'API key for authentication',
+            },
           },
         },
+        security: [{ ApiKeyAuth: [] }],
       },
-      security: [{ ApiKeyAuth: [] }],
-    },
-    transform: createMixedSchemaTransform(),
-  });
+      transform: createMixedSchemaTransform(),
+    });
 
-  // Register Swagger UI
-  await app.register(FastifySwaggerUI, {
-    routePrefix: '/docs',
-    uiConfig: {
-      docExpansion: 'list',
-      deepLinking: false,
-    },
-  });
+    // Register Swagger UI
+    await app.register(FastifySwaggerUI, {
+      routePrefix: '/docs',
+      uiConfig: {
+        docExpansion: 'list',
+        deepLinking: false,
+      },
+    });
+  }
 
   // Initialize WhatsApp connection (Baileys)
   app.log.info('Initializing WhatsApp connection...');
@@ -201,8 +207,10 @@ async function start() {
 
   app.log.info('='.repeat(60));
   app.log.info(`WhatsApp REST API listening on http://${config.server.host}:${config.server.port}`);
-  app.log.info(`API Docs: http://localhost:${config.server.port}/docs`);
-  app.log.info(`OpenAPI JSON: http://localhost:${config.server.port}/docs/json`);
+  if (config.docsEnabled) {
+    app.log.info(`API Docs: http://localhost:${config.server.port}/docs`);
+    app.log.info(`OpenAPI JSON: http://localhost:${config.server.port}/docs/json`);
+  }
   // The whitelist is read live from the AI API (services/live-whitelist.ts),
   // not from this client's env; it is logged when first fetched.
   app.log.info('User whitelist: read live from the AI API (GET /chat/whitelist)');

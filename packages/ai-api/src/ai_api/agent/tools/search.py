@@ -4,6 +4,7 @@ from ...database import is_group_jid
 from ...logger import logger
 from ...rag.conversation import (
     format_conversation_results,
+    untrusted_chat_content,
 )
 from ...rag.conversation import (
     search_conversation_history as search_conversation_fn,
@@ -82,7 +83,7 @@ async def search_conversation_history(ctx: RunContext[AgentDeps], search_query: 
             reply = format_topic_results(topics)
             if messages:
                 reply += "\n\nMatching messages:\n" + format_conversation_results(messages)
-            return reply
+            return untrusted_chat_content(reply)
 
         if not messages:
             logger.info("No relevant past messages found.")
@@ -110,7 +111,7 @@ async def search_conversation_history(ctx: RunContext[AgentDeps], search_query: 
         logger.info(f"   Returning {len(formatted_results)} characters to agent")
         logger.info("=" * 80)
 
-        return formatted_results
+        return untrusted_chat_content(formatted_results)
 
     except Exception as e:
         safe_rollback(ctx.deps.db)

@@ -57,4 +57,4 @@ cd packages/whatsapp-client && pnpm exec vitest run -t "name substring"         
 cd packages/ai-api && uv run pytest tests/mocked/test_model_chain_fallback.py -k "cooldown"
 ```
 
-API docs: http://localhost:8000/docs (AI API), http://localhost:3001/docs (Baileys client), http://localhost:3002/docs (Cloud API client). DB GUI: http://localhost:8080 (Adminer).
+API docs, only with `API_DOCS_ENABLED=true` in `.env` (off by default: they need no key): http://localhost:8000/docs (AI API), http://localhost:3001/docs (Baileys client), http://localhost:3002/docs (Cloud API client), http://localhost:3003/docs (Telegram client). DB GUI: http://localhost:8080 (Adminer).

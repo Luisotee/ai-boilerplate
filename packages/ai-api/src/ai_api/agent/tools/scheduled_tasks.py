@@ -51,7 +51,7 @@ from ...whatsapp import create_whatsapp_client
 from ...whatsapp.client import SharedGroup
 from ..core import AgentDeps, agent
 from ._db import safe_rollback
-from ._group import group_admin_refusal
+from ._group import group_action_gate, group_admin_refusal
 from ._surface import chat_client_only
 
 CLOUD_WINDOW_NOTE = (
@@ -220,6 +220,33 @@ async def manage_scheduled_tasks(
                 "An admin can ask me."
             )
 
+        # Scheduling into, or cancelling in, a group: the admin's own next message
+        # must confirm (in a group, or from private with group_name).
+        if action in ("create", "cancel") and (in_group or group_name is not None):
+            what = (
+                f"cancel scheduled task {task_id}"
+                if action == "cancel"
+                else f"schedule a {kind} ({schedule}): {(text or '')[:200]!r}"
+            )
+            pending = await group_action_gate(
+                deps,
+                "manage_scheduled_tasks",
+                {
+                    "action": action,
+                    "kind": kind,
+                    # Whitespace/case-insensitive: the model re-sending the same
+                    # task slightly reworded must not need a new code.
+                    "schedule": " ".join((schedule or "").lower().split()),
+                    "text": " ".join((text or "").lower().split()),
+                    "task_id": task_id,
+                    "group_name": (group_name or "").strip().lower(),
+                },
+                f"{what} for this group",
+                force=True,
+            )
+            if pending:
+                return pending
+
         if action == "cancel":
             return await _cancel(deps, task_id or "", group_name, in_group)
 
@@ -330,6 +357,19 @@ async def _cancel(deps: AgentDeps, ref: str, group_name: str | None, in_group: b
         ) from None
     if not (is_member and is_admin is True):
         raise _Refusal("Only an admin of that group can cancel its scheduled messages.")
+    if group_name is None:
+        # Reached without group_name, so the confirmation in manage_scheduled_tasks
+        # didn't run: the admin's own next message must confirm this cancel too.
+        pending = await group_action_gate(
+            deps,
+            "manage_scheduled_tasks",
+            {"action": "cancel", "task_id": ref},
+            f"cancel scheduled task {short_id(task)} for the group "
+            f'"{_group_name(deps.db, task.user_id)}"',
+            force=True,
+        )
+        if pending:
+            return pending
     task.status = "cancelled"
     task.next_run_at = None
     deps.db.commit()

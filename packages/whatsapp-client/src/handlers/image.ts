@@ -1,6 +1,11 @@
 import type { WASocket, WAMessage } from '@whiskeysockets/baileys';
-import { downloadMediaMessage } from '@whiskeysockets/baileys';
 import { logger } from '../logger.js';
+import { MAX_FILE_SIZES } from '../utils/file-validation.js';
+import {
+  announcedFileLength,
+  downloadMediaCapped,
+  MediaTooLargeError,
+} from '../utils/media-download.js';
 
 export interface ImageData {
   buffer: Buffer;
@@ -17,15 +22,13 @@ export async function extractImageData(sock: WASocket, msg: WAMessage): Promise<
   if (!imageMessage) return null;
 
   try {
-    // Download image from WhatsApp
-    const buffer = await downloadMediaMessage(
+    // Download image from WhatsApp, capped (declared size first, then the stream)
+    const buffer = await downloadMediaCapped(
+      sock,
       msg,
-      'buffer',
-      {},
-      {
-        logger: logger.child({ module: 'baileys-download' }),
-        reuploadRequest: sock.updateMediaMessage,
-      }
+      MAX_FILE_SIZES.image,
+      announcedFileLength(imageMessage.fileLength),
+      logger.child({ module: 'baileys-download' })
     );
 
     if (!buffer) {
@@ -43,6 +46,10 @@ export async function extractImageData(sock: WASocket, msg: WAMessage): Promise<
       caption,
     };
   } catch (error) {
+    if (error instanceof MediaTooLargeError) {
+      logger.info({ limit: error.limitBytes, announced: error.announcedBytes }, 'Image over cap');
+      return null;
+    }
     logger.error({ error }, 'Error downloading image');
     return null;
   }

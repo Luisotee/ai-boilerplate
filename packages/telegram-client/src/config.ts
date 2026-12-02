@@ -82,6 +82,8 @@ export const config = {
   telegramApiKey: process.env.TELEGRAM_API_KEY || process.env.WHATSAPP_API_KEY || '',
   aiApiKey: process.env.AI_API_KEY || '',
   corsOrigins: process.env.CORS_ORIGINS || '',
+  // Swagger UI and the OpenAPI JSON answer without a key, so they are opt-in.
+  docsEnabled: ['true', '1'].includes((process.env.API_DOCS_ENABLED || '').trim().toLowerCase()),
   rateLimitGlobal: parseInt(process.env.RATE_LIMIT_GLOBAL || '30', 10),
   rateLimitExpensive: parseInt(process.env.RATE_LIMIT_EXPENSIVE || '5', 10),
   // Timeouts

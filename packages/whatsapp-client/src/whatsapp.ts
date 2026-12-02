@@ -41,6 +41,7 @@ import { handleTextMessage } from './handlers/text.js';
 import { transcribeAudioMessage } from './handlers/audio.js';
 import { extractImageData } from './handlers/image.js';
 import { extractDocumentData } from './handlers/document.js';
+import { announcedFileLength, MediaTooLargeError } from './utils/media-download.js';
 import { chatPdfTooLargeText, isChatPdfTooLarge } from './utils/chat-pdf.js';
 import { handleMessageUpdate } from './handlers/message-events.js';
 import { sendFailureReaction } from './utils/reactions.js';
@@ -744,45 +745,42 @@ export async function initializeWhatsApp(): Promise<void> {
               whatsappLid,
             });
           } else {
-            // Over the chat PDF cap: refuse from the size WhatsApp announces, before
-            // downloading it (and again on the real size). Only for a PDF: any other
-            // type gets the "only PDFs" reply below, whatever its size.
+            // Refuse before downloading anything: only PDFs are read, so another
+            // type gets the "only PDFs" reply whatever its size, and a PDF over the
+            // chat cap is refused from the size WhatsApp announces. The download
+            // itself is capped too (the announced size is sender-controlled).
             const tooLargeReply = () =>
               sendSerialized(msg.key.remoteJid!, { text: chatPdfTooLargeText() });
-            const announced = normalizedMessage.documentMessage.fileLength;
-            if (
-              normalizedMessage.documentMessage.mimetype === 'application/pdf' &&
-              isChatPdfTooLarge(
-                announced == null
-                  ? null
-                  : typeof announced === 'number'
-                    ? announced
-                    : announced.toNumber()
-              )
-            ) {
+            const declaredMimetype =
+              normalizedMessage.documentMessage.mimetype || 'application/pdf';
+            if (declaredMimetype !== 'application/pdf') {
               logger.info(
-                { size: String(announced) },
-                'PDF over the chat size cap, not downloaded'
-              );
-              await tooLargeReply();
-              continue;
-            }
-
-            const documentData = await extractDocumentData(sock, msg);
-            if (!documentData) {
-              await sendFailureReaction(msg);
-              continue;
-            }
-
-            // Only accept PDF documents for now
-            if (documentData.mimetype !== 'application/pdf') {
-              logger.info(
-                { mimetype: documentData.mimetype },
+                { mimetype: declaredMimetype },
                 'Unsupported document type, only PDFs are supported'
               );
               await sendSerialized(msg.key.remoteJid!, {
                 text: 'Sorry, I can only process PDF documents at the moment.',
               });
+              continue;
+            }
+            const announced = announcedFileLength(normalizedMessage.documentMessage.fileLength);
+            if (isChatPdfTooLarge(announced)) {
+              logger.info({ size: announced }, 'PDF over the chat size cap, not downloaded');
+              await tooLargeReply();
+              continue;
+            }
+
+            let documentData;
+            try {
+              documentData = await extractDocumentData(sock, msg);
+            } catch (error) {
+              if (!(error instanceof MediaTooLargeError)) throw error;
+              logger.info({ limit: error.limitBytes }, 'PDF over the chat size cap while reading');
+              await tooLargeReply();
+              continue;
+            }
+            if (!documentData) {
+              await sendFailureReaction(msg);
               continue;
             }
 
