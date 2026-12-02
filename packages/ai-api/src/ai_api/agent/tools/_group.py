@@ -81,8 +81,8 @@ async def group_action_gate(
     "reply `confirm <code>`" text, and runs nothing. A later call runs only if,
     checked here: the stored action and arguments match; the asking message is
     not one this run answers (a NEW message); a message this run answers was
-    sent by the same sender and contains the code; the sender is a confirmed
-    admin now; and the pending entry is taken exactly once. Anything else, or a
+    sent by the same sender and contains the code; in a group the sender is a
+    confirmed admin now; and the pending entry is taken exactly once. Anything else, or a
     lookup failure, runs nothing (fails closed).
     """
     if not force and not is_group_jid(deps.whatsapp_jid):
@@ -122,7 +122,10 @@ async def group_action_gate(
                 confirmed = any(
                     r.sender_jid == sender and words in (r.content or "").lower() for r in rows
                 )
-                if confirmed and deps.is_group_admin is True and await redis.delete(key) == 1:
+                # In a group the sender must be a confirmed admin now; from a private
+                # chat (force=True) the action itself re-checks the live admin role.
+                admin_ok = deps.is_group_admin is True or not is_group_jid(deps.whatsapp_jid)
+                if confirmed and admin_ok and await redis.delete(key) == 1:
                     logger.info(f"group_action_gate: {action} confirmed by its admin")
                     return None
             nonce = f"{secrets.randbelow(10_000):04d}"
