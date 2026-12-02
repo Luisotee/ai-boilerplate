@@ -14,7 +14,7 @@ from pydantic_ai import RunContext
 
 from ...database import get_conversation_messages
 from ...logger import logger
-from ...rag.conversation import format_transcript
+from ...rag.conversation import format_transcript, untrusted_chat_content
 from ...runtime_config import runtime_config
 from ..core import AgentDeps, agent
 from ._db import safe_rollback
@@ -73,7 +73,7 @@ async def get_chat_history(
             default_user_label="User",
         )
         logger.info(f"get_chat_history: returned {len(messages)} messages")
-        return transcript
+        return untrusted_chat_content(transcript)
 
     except Exception:
         # Shared DB session: roll back so later tools don't hit PendingRollbackError.

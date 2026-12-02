@@ -8,7 +8,8 @@ bot and the requesting user are in. The privacy boundary:
     from tool arguments — the model cannot ask about someone else;
   * membership is re-resolved on every call (Baileys: live, server-side via
     `POST /whatsapp/shared-groups`; Telegram: derived from stored authorship,
-    plus a live `getChatMember` check right before any send);
+    then confirmed live with `getChatMember` before any list, read, search or
+    send, failing closed);
   * a group name from the model is only ever matched AGAINST that verified list
     (`_match_shared_group`), so it cannot reach an arbitrary group.
 
@@ -27,15 +28,20 @@ from pydantic_ai.tools import ToolDefinition
 from ...database import User, get_conversation_messages, is_group_jid
 from ...formatting import markdown_to_whatsapp
 from ...logger import logger
-from ...rag.conversation import format_conversation_results, format_transcript
+from ...rag.conversation import (
+    format_conversation_results,
+    format_transcript,
+    untrusted_chat_content,
+)
 from ...rag.conversation import search_conversation_history as search_conversation_fn
 from ...runtime_config import runtime_config
 from ...services.shared_groups import (
+    LiveMembershipError,
+    filter_live_members,
     match_shared_group,
     platform_of,
     resolve_shared_groups,
     shared_group_tools_available,
-    telegram_identity,
 )
 from ...whatsapp import WhatsAppNotConnectedError
 from ..core import AgentDeps, agent
@@ -127,7 +133,9 @@ async def get_group_context(
         if not user:
             return "I couldn't identify your account."
 
-        groups = await resolve_shared_groups(deps, user)
+        # Telegram's derived list never expires: confirm live, so a user who left
+        # a group can't keep reading it. Fails closed (LiveMembershipError).
+        groups = await filter_live_members(deps, user, await resolve_shared_groups(deps, user))
         if not groups:
             return (
                 "I couldn't find any group that you and I are both in. "
@@ -174,7 +182,10 @@ async def get_group_context(
             if not results:
                 return f'I found nothing about "{search_query}" in "{match.subject}".'
             formatted = format_conversation_results(results)
-            return f'In "{match.subject}", about "{search_query}":\n\n{formatted}'
+            return (
+                f'In "{match.subject}", about "{search_query}":\n\n'
+                f"{untrusted_chat_content(formatted)}"
+            )
 
         effective_limit = None
         if limit is not None:
@@ -198,8 +209,14 @@ async def get_group_context(
             with_timestamps=since is not None,
         )
         logger.info(f"get_group_context: {len(messages)} messages from '{match.subject}'")
-        return f'Recent activity in "{match.subject}":\n\n{transcript}'
+        return f'Recent activity in "{match.subject}":\n\n{untrusted_chat_content(transcript)}'
 
+    except LiveMembershipError:
+        logger.error("get_group_context: membership check failed", exc_info=True)
+        return (
+            "I couldn't confirm which groups you're in right now, so I didn't read "
+            "anything. Please try again shortly."
+        )
     except WhatsAppNotConnectedError:
         # Needs re-pairing, not a retry. Still fail-closed: no group data.
         logger.warning("get_group_context: WhatsApp client not connected", exc_info=True)
@@ -267,7 +284,10 @@ async def send_group_message(
         if not user:
             return "I couldn't identify your account."
 
-        groups = await resolve_shared_groups(deps, user)
+        # Telegram's derived list never expires, so a removed user would keep
+        # posting into the group: confirm membership live BEFORE an irreversible
+        # send (FAIL-CLOSED: any lookup error refuses it, LiveMembershipError).
+        groups = await filter_live_members(deps, user, await resolve_shared_groups(deps, user))
         if not groups:
             return (
                 "I couldn't find any group that you and I are both in. "
@@ -283,36 +303,6 @@ async def send_group_message(
                 f'I\'m not sure which group you mean by "{group_name}". '
                 f"The groups we share are: {available}. Which one?"
             )
-
-        # Telegram: re-verify membership live before an irreversible send. The
-        # candidate list is derived from stored messages, which never expire, so
-        # a user removed from a group would otherwise keep posting into it.
-        # FAIL-CLOSED: any lookup error refuses the send.
-        if platform_of(deps.client_id) == "telegram":
-            tg_identity = telegram_identity(user)
-            if not tg_identity:
-                return "I couldn't confirm your Telegram identity, so I won't send this."
-            try:
-                still_member = await deps.whatsapp_client.is_group_member(
-                    match.group_jid, tg_identity
-                )
-            except Exception:
-                logger.error(
-                    f"send_group_message: membership check failed for '{match.subject}'",
-                    exc_info=True,
-                )
-                return (
-                    "I couldn't confirm that you're still in that group, so I didn't "
-                    "send anything. Please try again shortly."
-                )
-            if not still_member:
-                logger.warning(
-                    f"send_group_message: refused — requester no longer in '{match.subject}'"
-                )
-                return (
-                    f'You\'re no longer a member of "{match.subject}", '
-                    "so I can't send messages there for you."
-                )
 
         # Attribution is mandatory: the group must see who asked. The name is
         # cosmetic (model- or DB-supplied); the phone is server-derived from the
@@ -333,6 +323,12 @@ async def send_group_message(
         logger.info(f"send_group_message: sent to '{match.subject}' (ID: {result.message_id})")
         return f'I sent your message to "{match.subject}".'
 
+    except LiveMembershipError:
+        logger.error("send_group_message: membership check failed", exc_info=True)
+        return (
+            "I couldn't confirm that you're still in that group, so I didn't "
+            "send anything. Please try again shortly."
+        )
     except WhatsAppNotConnectedError:
         logger.warning("send_group_message: WhatsApp client not connected", exc_info=True)
         return (

@@ -20,8 +20,9 @@ of completeness:
   * only history from after the bot joined counts.
 
 And the opposite failure: stored messages never expire, so a user who LEFT a
-group still looks like a member. Reads accept that; the irreversible
-`send_group_message` re-checks live with `getChatMember` before sending.
+group still looks like a member. So the derived list is only DISCOVERY: every
+tool re-checks it live with `getChatMember` (`filter_live_members`) before it
+lists, reads, searches or sends, and fails closed.
 
 **WhatsApp Cloud API** webhooks carry no group context at all, so there are no
 shared groups there.
@@ -29,6 +30,7 @@ shared groups there.
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 
 from sqlalchemy import select
@@ -39,6 +41,9 @@ from ..logger import logger
 from ..runtime_config import runtime_config
 from ..surfaces import delivers_through_chat_client
 from ..whatsapp.client import SharedGroup
+
+#: Concurrent live membership lookups against the chat client.
+_LIVE_CHECK_CONCURRENCY = 5
 
 #: Bound on the derived list, mirroring the bound applied to the Baileys lookup —
 #: an unbounded list would grow into the agent's context window.
@@ -87,6 +92,37 @@ def derive_telegram_shared_groups(db: Session, user: User) -> list[SharedGroup]:
             f"for {identity}; some groups are omitted"
         )
     return groups
+
+
+class LiveMembershipError(Exception):
+    """Live membership could not be confirmed. Callers return no group data."""
+
+
+async def filter_live_members(deps, user: User, groups: list[SharedGroup]) -> list[SharedGroup]:
+    """The groups of ``groups`` that ``user`` is in RIGHT NOW (fails closed).
+
+    Baileys lists are already live (resolved server-side per call), so they pass
+    through. A Telegram list is derived from old authorship, so each group is
+    confirmed with `getChatMember` (``deps.whatsapp_client.is_group_member``).
+    Raises ``LiveMembershipError`` when a lookup is impossible or errors: the
+    caller must treat that as "can't confirm", never as an empty or full list.
+    """
+    if not groups or platform_of(deps.client_id) != "telegram":
+        return groups
+    identity = telegram_identity(user)
+    if not identity or not deps.whatsapp_client:
+        raise LiveMembershipError("no Telegram identity or chat client")
+    semaphore = asyncio.Semaphore(_LIVE_CHECK_CONCURRENCY)
+
+    async def _is_member(group: SharedGroup) -> bool:
+        async with semaphore:
+            return await deps.whatsapp_client.is_group_member(group.group_jid, identity)
+
+    try:
+        results = await asyncio.gather(*(_is_member(g) for g in groups))
+    except Exception as exc:
+        raise LiveMembershipError("membership lookup failed") from exc
+    return [g for g, member in zip(groups, results, strict=True) if member]
 
 
 def platform_of(client_id: str | None) -> str:

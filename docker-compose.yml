@@ -4,6 +4,9 @@ services:
     image: pgvector/pgvector:pg16
     container_name: ${SERVICE_NAME:-aiagent}-postgres
     restart: unless-stopped
+    # Hardening: no setuid escalation, a bounded process count.
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: json-file
       options:
@@ -27,6 +30,7 @@ services:
     deploy:
       resources:
         limits:
+          pids: 256
           memory: 512M
           cpus: '0.5'
 
@@ -34,6 +38,13 @@ services:
     image: redis:7-alpine
     container_name: ${SERVICE_NAME:-aiagent}-redis
     restart: unless-stopped
+    # Hardening: no setuid escalation, a bounded process count, a read-only root
+    # filesystem (writes go to the volumes and /tmp).
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     logging:
       driver: json-file
       options:
@@ -50,12 +61,17 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD} --maxmemory 512mb --maxmemory-policy allkeys-lru
+    # maxmemory < the 256M container limit (AOF rewrite and buffers need the rest), and
+    # noeviction: Streams, dedup markers, the broadcast lease, rate-limit counters and
+    # link codes must never be evicted silently. A full Redis refuses writes loudly
+    # instead; every non-stream key has a TTL and the streams are trimmed.
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD} --maxmemory 200mb --maxmemory-policy noeviction
     networks:
       - aiagent-network
     deploy:
       resources:
         limits:
+          pids: 128
           memory: 256M
           cpus: '0.25'
 
@@ -63,6 +79,9 @@ services:
     image: adminer:latest
     container_name: ${SERVICE_NAME:-aiagent}-adminer
     restart: unless-stopped
+    # Hardening: no setuid escalation, a bounded process count.
+    security_opt:
+      - no-new-privileges:true
     profiles: ['dev']
     logging:
       driver: json-file
@@ -77,12 +96,16 @@ services:
     networks:
       - aiagent-network
 
-  # ============== Application Services ==============
+    # ============== Application Services ==============
 
-  # All application services use env_file to inherit variables from .env.
-  # The explicit 'environment' block below only contains container-specific
-  # overrides (e.g. DATABASE_URL with Docker hostname instead of localhost).
-  # Any variable in .env is automatically available; environment > env_file.
+    # All application services use env_file to inherit variables from .env.
+    # The explicit 'environment' block below only contains container-specific
+    # overrides (e.g. DATABASE_URL with Docker hostname instead of localhost).
+    # Any variable in .env is automatically available; environment > env_file.
+    deploy:
+      resources:
+        limits:
+          pids: 128
 
   api:
     image: ${SERVICE_NAME:-aiagent}-api:latest
@@ -95,6 +118,9 @@ services:
         INSTALL_DOCLING: '${INSTALL_DOCLING:-false}'
     container_name: ${SERVICE_NAME:-aiagent}-api
     restart: unless-stopped
+    # Hardening: no setuid escalation, a bounded process count.
+    security_opt:
+      - no-new-privileges:true
     env_file: .env
     logging:
       driver: json-file
@@ -112,9 +138,10 @@ services:
       WHATSAPP_CLOUD_CLIENT_URL: http://whatsapp-cloud:3002
       TELEGRAM_CLIENT_URL: http://telegram:3003
     ports:
-      # *_BIND is the host address the port is published on. Unset/empty keeps
-      # the historical behaviour (every interface, IPv4 and IPv6) — do not
-      # default it to 0.0.0.0, which would drop IPv6.
+      # AI_API_BIND is the host address the port is published on. Unset/empty
+      # publishes on every interface (IPv4 and IPv6); .env.example sets
+      # 127.0.0.1 for new installs. The chat clients below default to loopback
+      # (only the API calls them, over the compose network).
       - '${AI_API_BIND:-}:${AI_API_PORT:-8000}:8000'
     volumes:
       - knowledge-base-data:/app/knowledge_base
@@ -140,6 +167,7 @@ services:
     deploy:
       resources:
         limits:
+          pids: 512
           memory: 2G
           cpus: '1.5'
 
@@ -150,6 +178,9 @@ services:
     container_name: ${SERVICE_NAME:-aiagent}-worker
     command: ['python', '-m', 'ai_api.scripts.run_stream_worker']
     restart: unless-stopped
+    # Hardening: no setuid escalation, a bounded process count.
+    security_opt:
+      - no-new-privileges:true
     env_file: .env
     logging:
       driver: json-file
@@ -186,6 +217,7 @@ services:
     deploy:
       resources:
         limits:
+          pids: 512
           memory: 2G
           cpus: '1.5'
 
@@ -195,6 +227,13 @@ services:
       dockerfile: packages/whatsapp-client/Dockerfile
     container_name: ${SERVICE_NAME:-aiagent}-whatsapp
     restart: unless-stopped
+    # Hardening: no setuid escalation, a bounded process count, a read-only root
+    # filesystem (writes go to the volumes and /tmp).
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     # SIGTERM ends the socket, waits up to 3s for a creds.json write, then
     # drains HTTP and flushes Sentry (2s): give it more than Docker's 10s default.
     stop_grace_period: 20s
@@ -212,7 +251,7 @@ services:
       # the healthcheck and http://whatsapp:3001 used by the API).
       WHATSAPP_API_PORT: 3001
     ports:
-      - '${WHATSAPP_API_BIND:-}:${WHATSAPP_API_PORT:-3001}:3001'
+      - '${WHATSAPP_API_BIND:-127.0.0.1}:${WHATSAPP_API_PORT:-3001}:3001'
     volumes:
       - whatsapp-session:/app/packages/whatsapp-client/auth_info_baileys
     depends_on:
@@ -229,6 +268,7 @@ services:
     deploy:
       resources:
         limits:
+          pids: 256
           memory: 512M
           cpus: '0.5'
 
@@ -240,6 +280,9 @@ services:
     image: ghcr.io/speaches-ai/speaches:latest-cpu
     container_name: ${SERVICE_NAME:-aiagent}-whisper
     restart: unless-stopped
+    # Hardening: no setuid escalation, a bounded process count.
+    security_opt:
+      - no-new-privileges:true
     profiles: ['whisper']
     logging:
       driver: json-file
@@ -279,6 +322,7 @@ services:
     deploy:
       resources:
         limits:
+          pids: 512
           memory: 3G
           cpus: '2.0'
       # GPU (uncomment and switch image tag to `:latest-cuda`):
@@ -304,6 +348,9 @@ services:
     container_name: ${SERVICE_NAME:-aiagent}-whisper-init
     profiles: ['whisper']
     restart: 'no'
+    # Hardening: no setuid escalation, a bounded process count.
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       whisper:
         condition: service_healthy
@@ -320,6 +367,10 @@ services:
         echo "Whisper model ready."
     networks:
       - aiagent-network
+    deploy:
+      resources:
+        limits:
+          pids: 64
 
   whatsapp-cloud:
     build:
@@ -327,6 +378,13 @@ services:
       dockerfile: packages/whatsapp-cloud/Dockerfile
     container_name: ${SERVICE_NAME:-aiagent}-whatsapp-cloud
     restart: unless-stopped
+    # Hardening: no setuid escalation, a bounded process count, a read-only root
+    # filesystem (writes go to the volumes and /tmp).
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     profiles: ['cloud']
     env_file: .env
     logging:
@@ -340,7 +398,7 @@ services:
       # Pin the in-cluster listen port (see whatsapp service above).
       WHATSAPP_CLOUD_PORT: 3002
     ports:
-      - '${WHATSAPP_CLOUD_BIND:-}:${WHATSAPP_CLOUD_PORT:-3002}:3002'
+      - '${WHATSAPP_CLOUD_BIND:-127.0.0.1}:${WHATSAPP_CLOUD_PORT:-3002}:3002'
     depends_on:
       api:
         condition: service_healthy
@@ -355,6 +413,7 @@ services:
     deploy:
       resources:
         limits:
+          pids: 256
           memory: 512M
           cpus: '0.5'
 
@@ -364,6 +423,13 @@ services:
       dockerfile: packages/telegram-client/Dockerfile
     container_name: ${SERVICE_NAME:-aiagent}-telegram
     restart: unless-stopped
+    # Hardening: no setuid escalation, a bounded process count, a read-only root
+    # filesystem (writes go to the volumes and /tmp).
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     profiles: ['telegram']
     env_file: .env
     logging:
@@ -381,7 +447,7 @@ services:
     # TELEGRAM_MODE=polling: no inbound traffic from Telegram at all — the port
     # only serves the AI API (over aiagent-network), /health and /docs.
     ports:
-      - '${TELEGRAM_BIND:-}:${TELEGRAM_PORT:-3003}:3003'
+      - '${TELEGRAM_BIND:-127.0.0.1}:${TELEGRAM_PORT:-3003}:3003'
     # Polling mode drains in-flight replies on SIGTERM (up to
     # TELEGRAM_SHUTDOWN_DRAIN_MS, default 130s) — Docker's default 10s grace
     # period would SIGKILL them mid-reply.
@@ -400,6 +466,7 @@ services:
     deploy:
       resources:
         limits:
+          pids: 256
           memory: 512M
           cpus: '0.5'
 

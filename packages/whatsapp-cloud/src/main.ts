@@ -175,7 +175,7 @@ async function start() {
   app.addHook('onRequest', async (request, reply) => {
     if (
       request.url.startsWith('/health') ||
-      request.url.startsWith('/docs') ||
+      (config.docsEnabled && request.url.startsWith('/docs')) ||
       request.url.startsWith('/webhook')
     ) {
       return;
@@ -209,46 +209,49 @@ async function start() {
     },
   });
 
-  // Register Swagger for OpenAPI docs
-  await app.register(FastifySwagger, {
-    openapi: {
-      openapi: '3.0.3',
-      info: {
-        title: 'WhatsApp Cloud API',
-        description: 'REST API for WhatsApp messaging via Meta Cloud API',
-        version: '1.0.0',
-      },
-      servers: [{ url: `http://localhost:${config.server.port}`, description: 'Development' }],
-      tags: [
-        { name: 'Health', description: 'Health check endpoints' },
-        { name: 'Webhook', description: 'Meta webhook endpoints' },
-        { name: 'Messaging', description: 'Text messaging, reactions, typing' },
-        { name: 'Media', description: 'Images, videos, documents, audio' },
-        { name: 'Operations', description: 'Edit, delete messages' },
-      ],
-      components: {
-        securitySchemes: {
-          ApiKeyAuth: {
-            type: 'apiKey',
-            in: 'header',
-            name: 'X-API-Key',
-            description: 'API key for authentication',
+  // Swagger UI + OpenAPI JSON are unauthenticated: only when API_DOCS_ENABLED=true.
+  if (config.docsEnabled) {
+    // Register Swagger for OpenAPI docs
+    await app.register(FastifySwagger, {
+      openapi: {
+        openapi: '3.0.3',
+        info: {
+          title: 'WhatsApp Cloud API',
+          description: 'REST API for WhatsApp messaging via Meta Cloud API',
+          version: '1.0.0',
+        },
+        servers: [{ url: `http://localhost:${config.server.port}`, description: 'Development' }],
+        tags: [
+          { name: 'Health', description: 'Health check endpoints' },
+          { name: 'Webhook', description: 'Meta webhook endpoints' },
+          { name: 'Messaging', description: 'Text messaging, reactions, typing' },
+          { name: 'Media', description: 'Images, videos, documents, audio' },
+          { name: 'Operations', description: 'Edit, delete messages' },
+        ],
+        components: {
+          securitySchemes: {
+            ApiKeyAuth: {
+              type: 'apiKey',
+              in: 'header',
+              name: 'X-API-Key',
+              description: 'API key for authentication',
+            },
           },
         },
+        security: [{ ApiKeyAuth: [] }],
       },
-      security: [{ ApiKeyAuth: [] }],
-    },
-    transform: createMixedSchemaTransform(),
-  });
+      transform: createMixedSchemaTransform(),
+    });
 
-  // Register Swagger UI
-  await app.register(FastifySwaggerUI, {
-    routePrefix: '/docs',
-    uiConfig: {
-      docExpansion: 'list',
-      deepLinking: false,
-    },
-  });
+    // Register Swagger UI
+    await app.register(FastifySwaggerUI, {
+      routePrefix: '/docs',
+      uiConfig: {
+        docExpansion: 'list',
+        deepLinking: false,
+      },
+    });
+  }
 
   // Validate Cloud API credentials
   app.log.info('Validating WhatsApp Cloud API credentials...');
@@ -283,8 +286,10 @@ async function start() {
   app.log.info(
     `WhatsApp Cloud API listening on http://${config.server.host}:${config.server.port}`
   );
-  app.log.info(`API Docs: http://localhost:${config.server.port}/docs`);
-  app.log.info(`OpenAPI JSON: http://localhost:${config.server.port}/docs/json`);
+  if (config.docsEnabled) {
+    app.log.info(`API Docs: http://localhost:${config.server.port}/docs`);
+    app.log.info(`OpenAPI JSON: http://localhost:${config.server.port}/docs/json`);
+  }
   app.log.info(`Webhook URL: http://localhost:${config.server.port}/webhook`);
   // The whitelist is read live from the AI API (services/live-whitelist.ts),
   // not from this client's env; it is logged when first fetched.

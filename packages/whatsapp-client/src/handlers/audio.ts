@@ -1,8 +1,13 @@
 import type { WASocket, WAMessage } from '@whiskeysockets/baileys';
-import { downloadMediaMessage } from '@whiskeysockets/baileys';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
 import { fetchWithTimeout } from '../utils/fetch.js';
+import { MAX_FILE_SIZES } from '../utils/file-validation.js';
+import {
+  announcedFileLength,
+  downloadMediaCapped,
+  MediaTooLargeError,
+} from '../utils/media-download.js';
 
 /**
  * Transcribe audio message to text
@@ -16,15 +21,13 @@ export async function transcribeAudioMessage(
   if (!audioMessage) return null;
 
   try {
-    // Download audio from WhatsApp
-    const buffer = await downloadMediaMessage(
+    // Download audio from WhatsApp, capped (declared size first, then the stream)
+    const buffer = await downloadMediaCapped(
+      sock,
       msg,
-      'buffer',
-      {},
-      {
-        logger: logger.child({ module: 'baileys-download' }),
-        reuploadRequest: sock.updateMediaMessage,
-      }
+      MAX_FILE_SIZES.audio,
+      announcedFileLength(audioMessage.fileLength),
+      logger.child({ module: 'baileys-download' })
     );
 
     if (!buffer) {
@@ -43,6 +46,10 @@ export async function transcribeAudioMessage(
 
     return transcription;
   } catch (error) {
+    if (error instanceof MediaTooLargeError) {
+      logger.info({ limit: error.limitBytes, announced: error.announcedBytes }, 'Audio over cap');
+      return null;
+    }
     logger.error({ error }, 'Error transcribing audio');
     return null;
   }

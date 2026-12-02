@@ -86,19 +86,20 @@ cd packages/ai-api && uv run pytest tests/mocked/test_model_chain_fallback.py -k
 
 ## Security
 
-- **API key auth**: every server requires `X-API-Key` on all routes except `/health`, `/contact` (AI API only), `/docs*` and the AI API's `/v1/*` (per-user `Bearer` keys, never `AI_API_KEY`): `AI_API_KEY` (AI API; it fails to start without it), `WHATSAPP_API_KEY` (Baileys, required), `WHATSAPP_CLOUD_API_KEY` and `TELEGRAM_API_KEY` (both fall back to `WHATSAPP_API_KEY`). Inter-service calls include the key automatically
-- **Webhook verification**: `/webhook` on the Cloud and Telegram clients skips API-key auth for platform-native checks: `x-hub-signature-256` HMAC-SHA256 with `META_APP_SECRET` (Cloud), `X-Telegram-Bot-Api-Secret-Token` against `TELEGRAM_WEBHOOK_SECRET` (Telegram; grammY's `webhookCallback` validates it when `secretToken` is set)
+- **API key auth**: every server requires `X-API-Key` on all routes except `/health`, `/contact` (AI API only), `/docs*` (when enabled) and the AI API's `/v1/*` (per-user `Bearer` keys, never `AI_API_KEY`): `AI_API_KEY` (AI API; it fails to start without it), `WHATSAPP_API_KEY` (Baileys, required), `WHATSAPP_CLOUD_API_KEY` and `TELEGRAM_API_KEY` (both fall back to `WHATSAPP_API_KEY`). Inter-service calls send it automatically
+- **Webhook verification**: `/webhook` on the Cloud and Telegram clients skips API-key auth for platform-native checks: HMAC `x-hub-signature-256` with `META_APP_SECRET` (Cloud), `X-Telegram-Bot-Api-Secret-Token` against `TELEGRAM_WEBHOOK_SECRET` (Telegram, checked by grammY's `webhookCallback`)
 - **CORS**: `CORS_ORIGINS` (comma-separated). Empty blocks all cross-origin requests
+- **Exposure**: chat-client ports bind to `127.0.0.1` by default (`*_BIND`); `/docs`, `/redoc`, `/openapi.json` need no key, so they stay off unless `API_DOCS_ENABLED=true`. Hardening, Redis: `docs/docker.md`
 - **Rate limiting**: `RATE_LIMIT_GLOBAL` (default 30/min), `RATE_LIMIT_EXPENSIVE` (default 5/min). A valid `X-API-Key` exempts a request on the TS clients, because all inter-service traffic comes from one IP. The auth hook runs before the limiter, so the limiter does **not** throttle API-key guessing. `/health*` is exempt from both. Details: `docs/access-control.md`
-- **Group admin commands fail closed**: in a group, `/clean`, `/tts`, `/stt`, `/settings`, `/memories` and `/broadcast on|off` run only when the client sends `is_group_admin: true` (`commands.py` checks `is_group_admin is not True`, because an omitted field once let any member `/clean all` a group); a failed lookup means not-admin. Group-changing agent tools enforce the same via `agent/tools/_group.py` `group_admin_refusal`, so asking in plain words can't bypass it. Details: `docs/access-control.md`
+- **Group admin commands fail closed**: in a group, `/clean`, `/tts`, `/stt`, `/settings`, `/memories` and `/broadcast on|off` run only when the client sends `is_group_admin: true` (`commands.py` checks `is_group_admin is not True`: an omitted field once let any member `/clean all`); a failed lookup means not-admin. Group-changing agent tools enforce the same via `agent/tools/_group.py` `group_admin_refusal`, so plain words can't bypass it. Destructive ones also need the admin's own `confirm <code>` reply (`group_action_gate`). Details: `docs/access-control.md`
 - **User whitelist (`WHITELIST_PHONES`)**: comma-separated; empty disables it. Non-whitelisted messages are silently ignored by the client (primary) and the AI API (defense in depth). `utils/whitelist.ts` (TS ×3, kept byte-identical by `tests/unit/whitelist-copies.test.ts`) parses entries as phones or verbatim chat ids; `ai_api/whitelist.py` mirrors it and must never be *more permissive*. Matching is exact. The clients gate on the AI API's effective value (`GET /chat/whitelist`, `services/live-whitelist.ts` ×3, 10 s cache, **fails closed** when unavailable), not their own env, so a `PATCH /admin/settings` edit applies everywhere without a restart. Read `docs/access-control.md` before changing any of it
 - **Group gating (`GROUP_GATING=jid|membership`, default `jid`)**: how a group gets in scope under a whitelist. `jid`: only by its own id. `membership`: also through a whitelisted member, saving every message but replying only to whitelisted senders. Keep it equal across the AI API and clients via the root `.env`. Truth table: `utils/gating.ts`; details in `docs/access-control.md`
 - **No default passwords**: `POSTGRES_PASSWORD` and `REDIS_PASSWORD` are required in `.env`
 
 ## Observability
 
-- **Sentry**: opt-in via `SENTRY_DSN_NODE`. Each TS package's `src/instrument.ts` must be imported first in `main.ts` (before `config.ts`) so Sentry's OpenTelemetry hooks load first. Without the DSN it is a no-op and `Sentry.setupFastifyErrorHandler` is skipped
-- **Logfire (LLM token + cost tracking)**: opt-in via `LOGFIRE_TOKEN` (AI API only), set up by `instrument.py` `setup_instrumentation()`. Invariants: pass `token=settings.logfire_token` explicitly (pydantic-settings does not export `.env` to `os.environ`, so local dev breaks silently otherwise); call it in BOTH `main.py` and `scripts/run_stream_worker.py` (the agent runs in the worker); never pass `instrument=` to `Agent(...)`; keep `include_content=False` (a privacy guarantee). Details: `packages/ai-api/docs/logfire.md`
+- **Sentry**: opt-in via `SENTRY_DSN_NODE`. Each TS package's `src/instrument.ts` must be imported first in `main.ts` (before `config.ts`) so Sentry's OpenTelemetry hooks load first. Without the DSN it is a no-op
+- **Logfire (LLM token + cost tracking)**: opt-in via `LOGFIRE_TOKEN` (AI API only), set up by `instrument.py` `setup_instrumentation()`. Invariants: pass `token=settings.logfire_token` explicitly (pydantic-settings doesn't export `.env` to `os.environ`, so local dev breaks silently); call it in BOTH `main.py` and `scripts/run_stream_worker.py` (the agent runs in the worker); never pass `instrument=` to `Agent(...)`; keep `include_content=False` (a privacy guarantee). Details: `packages/ai-api/docs/logfire.md`
 
 ## Database
 
@@ -125,7 +126,7 @@ cd packages/ai-api && uv run pytest tests/mocked/test_model_chain_fallback.py -k
 
 ## Library docs
 
-**Before writing or changing code that touches any external library, SDK, API or framework, look up its current docs with the Context7 MCP server** (resolve the library id, then query). Never rely on training data for signatures or behavior. This covers every dependency (Baileys, Pydantic AI, FastAPI, Fastify, grammY, Meta Cloud API, Gemini, pgvector, SQLAlchemy, Zod, Redis, Docling, Groq…). Fall back to web search when Context7 has no entry.
+**Before writing or changing code that touches any external library, SDK, API or framework, look up its current docs with the Context7 MCP server**. Never rely on training data for signatures or behavior. This covers every dependency. Fall back to web search when Context7 has no entry.
 
 ## Task tracking: Devflow
 

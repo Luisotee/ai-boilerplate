@@ -169,7 +169,7 @@ docker compose --profile whisper up -d                  # + self-hosted Whisper 
 docker compose --profile dev --profile cloud up -d      # everything
 ```
 
-Profiles are opt-in: without `--profile`, Adminer, the Cloud API client, and the self-hosted Whisper server stay stopped. Infrastructure ports (`5432`, `6379`, `8080`, `8771`) bind to `127.0.0.1` only — application services (`8000`, `3001`, `3002`) remain on all interfaces so they can be reached from host tooling and the WhatsApp client. Set `AI_API_BIND` / `WHATSAPP_API_BIND` / `WHATSAPP_CLOUD_BIND` / `TELEGRAM_BIND` to `127.0.0.1` to publish one on loopback only.
+Profiles are opt-in: without `--profile`, Adminer, the Cloud API client, and the self-hosted Whisper server stay stopped. Infrastructure ports (`5432`, `6379`, `8080`, `8771`) bind to `127.0.0.1` only — the chat clients (`3001`, `3002`, `3003`) also default to `127.0.0.1` (only the AI API calls them, over the Docker network; a reverse proxy for the Cloud/Telegram webhooks on the same host still reaches them), and `.env.example` sets `AI_API_BIND=127.0.0.1` for new installs. **Upgrading:** an existing `.env` with an empty `WHATSAPP_API_BIND=`, `WHATSAPP_CLOUD_BIND=` or `TELEGRAM_BIND=` now means loopback; set `0.0.0.0` to publish one on every interface. The AI API keeps publishing on every interface while `AI_API_BIND` is empty. Containers also run with `no-new-privileges` and a process limit, and the three Node clients and Redis with a read-only root filesystem (`docs/docker.md`).
 
 ### Several bots on one server
 
@@ -211,7 +211,7 @@ pnpm dev:queue                           # Terminal 3: stream worker (chat repli
 ### Verify
 1. Send a message to your WhatsApp number
 2. The AI agent responds with context-aware replies
-3. API docs available at http://localhost:8000/docs
+3. API docs (off by default, they need no key): set `API_DOCS_ENABLED=true` in `.env`, then http://localhost:8000/docs
 
 ### LLM cost tracking (optional)
 

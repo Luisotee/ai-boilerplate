@@ -1,6 +1,11 @@
 import type { WASocket, WAMessage } from '@whiskeysockets/baileys';
-import { downloadMediaMessage } from '@whiskeysockets/baileys';
 import { logger } from '../logger.js';
+import { chatPdfMaxMb } from '../utils/chat-pdf.js';
+import {
+  announcedFileLength,
+  downloadMediaCapped,
+  MediaTooLargeError,
+} from '../utils/media-download.js';
 
 export interface DocumentData {
   buffer: Buffer;
@@ -11,7 +16,8 @@ export interface DocumentData {
 
 /**
  * Download and extract document data from a WhatsApp message
- * Returns document buffer, mimetype, filename, and caption (if any)
+ * Returns document buffer, mimetype, filename, and caption (if any).
+ * Throws `MediaTooLargeError` when it is over the chat PDF cap.
  */
 export async function extractDocumentData(
   sock: WASocket,
@@ -21,15 +27,15 @@ export async function extractDocumentData(
   if (!documentMessage) return null;
 
   try {
-    // Download document from WhatsApp
-    const buffer = await downloadMediaMessage(
+    // Download document from WhatsApp, capped at the chat PDF size (declared
+    // size first, then the stream): only PDFs are read, so no document may
+    // exceed it.
+    const buffer = await downloadMediaCapped(
+      sock,
       msg,
-      'buffer',
-      {},
-      {
-        logger: logger.child({ module: 'baileys-download' }),
-        reuploadRequest: sock.updateMediaMessage,
-      }
+      chatPdfMaxMb() * 1024 * 1024,
+      announcedFileLength(documentMessage.fileLength),
+      logger.child({ module: 'baileys-download' })
     );
 
     if (!buffer) {
@@ -52,6 +58,8 @@ export async function extractDocumentData(
       caption,
     };
   } catch (error) {
+    // The caller answers an oversized PDF with the "too large" reply.
+    if (error instanceof MediaTooLargeError) throw error;
     logger.error({ error }, 'Error downloading document');
     return null;
   }

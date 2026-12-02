@@ -51,7 +51,7 @@ from ...whatsapp import create_whatsapp_client
 from ...whatsapp.client import SharedGroup
 from ..core import AgentDeps, agent
 from ._db import safe_rollback
-from ._group import group_admin_refusal
+from ._group import group_action_gate, group_admin_refusal
 from ._surface import chat_client_only
 
 CLOUD_WINDOW_NOTE = (
@@ -219,6 +219,31 @@ async def manage_scheduled_tasks(
                 "Only a group admin can schedule or cancel messages for this group. "
                 "An admin can ask me."
             )
+
+        # Scheduling into, or cancelling in, a group: the admin's own next message
+        # must confirm (in a group, or from private with group_name).
+        if action in ("create", "cancel") and (in_group or group_name is not None):
+            what = (
+                f"cancel scheduled task {task_id}"
+                if action == "cancel"
+                else f"schedule a {kind} ({schedule}): {(text or '')[:200]!r}"
+            )
+            pending = await group_action_gate(
+                deps,
+                "manage_scheduled_tasks",
+                {
+                    "action": action,
+                    "kind": kind,
+                    "schedule": schedule,
+                    "text": text,
+                    "task_id": task_id,
+                    "group_name": group_name,
+                },
+                f"{what} for this group",
+                force=True,
+            )
+            if pending:
+                return pending
 
         if action == "cancel":
             return await _cancel(deps, task_id or "", group_name, in_group)

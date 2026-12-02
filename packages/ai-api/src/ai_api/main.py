@@ -110,10 +110,11 @@ async def lifespan(app: FastAPI):
     logger.info("=" * 60)
     logger.info("AI API is ready!")
     logger.info("=" * 60)
-    logger.info("📚 API Documentation:")
-    logger.info("   Swagger UI: http://localhost:8000/docs")
-    logger.info("   ReDoc:      http://localhost:8000/redoc")
-    logger.info("   OpenAPI:    http://localhost:8000/openapi.json")
+    if settings.api_docs_enabled:
+        logger.info("📚 API Documentation:")
+        logger.info("   Swagger UI: http://localhost:8000/docs")
+        logger.info("   ReDoc:      http://localhost:8000/redoc")
+        logger.info("   OpenAPI:    http://localhost:8000/openapi.json")
     logger.info("=" * 60)
     logger.info("🏥 Health Check: http://localhost:8000/health")
     logger.info("=" * 60)
@@ -158,6 +159,10 @@ app = FastAPI(
     """,
     lifespan=lifespan,
     swagger_ui_parameters={"persistAuthorization": True},
+    # Unauthenticated, and they list every admin route: opt-in (API_DOCS_ENABLED).
+    docs_url="/docs" if settings.api_docs_enabled else None,
+    redoc_url="/redoc" if settings.api_docs_enabled else None,
+    openapi_url="/openapi.json" if settings.api_docs_enabled else None,
 )
 
 
@@ -206,7 +211,19 @@ app.openapi = custom_openapi  # type: ignore[method-assign]
 
 # --- Security Middleware ---
 
-_AUTH_EXEMPT_PREFIXES = ("/health", "/docs", "/redoc", "/openapi.json")
+_AUTH_EXEMPT_PREFIXES = ("/health",) + (
+    ("/docs", "/redoc", "/openapi.json") if settings.api_docs_enabled else ()
+)
+
+
+def _is_auth_exempt(path: str) -> bool:
+    """Exact prefix match: "/health" and "/health/…", never "/healthcheck-anything"."""
+    return any(path == p or path.startswith(p + "/") for p in _AUTH_EXEMPT_PREFIXES) or path in (
+        "/contact",
+        "/contact/",
+    )
+
+
 #: Routers that authenticate themselves: the OpenAI-compatible API takes
 #: per-user keys (routes/openai_compat.py, a router-wide `require_app_key`
 #: dependency), never AI_API_KEY. Starlette matches routes on the raw path, so
@@ -221,14 +238,15 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         if path.startswith(_SELF_AUTH_PREFIXES):
             return await call_next(request)
-        if any(path.startswith(p) for p in _AUTH_EXEMPT_PREFIXES) or path in (
-            "/contact",
-            "/contact/",
-        ):
+        if _is_auth_exempt(path):
             return await call_next(request)
 
         api_key = request.headers.get("x-api-key")
-        if not api_key or not hmac.compare_digest(api_key, settings.ai_api_key):
+        # Compare bytes: compare_digest raises TypeError on a non-ASCII str, which
+        # would turn a junk header into a 500 instead of a 401.
+        if not api_key or not hmac.compare_digest(
+            api_key.encode("utf-8"), settings.ai_api_key.encode("utf-8")
+        ):
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Invalid or missing API key"},

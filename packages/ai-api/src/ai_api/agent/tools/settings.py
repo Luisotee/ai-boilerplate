@@ -23,7 +23,7 @@ from ...logger import logger
 from ...surfaces import is_app_jid
 from ..core import AgentDeps, agent
 from ._db import safe_rollback
-from ._group import group_admin_refusal
+from ._group import group_action_gate, group_admin_refusal
 
 SettingsAction = Literal["show", "tts", "stt", "announcements"]
 
@@ -180,6 +180,15 @@ async def _set_announcements(deps: AgentDeps, subscribed: bool) -> str:
         )
         if refusal:
             return refusal
+        # In a group the admin's own next message must confirm (no-op elsewhere).
+        pending = await group_action_gate(
+            deps,
+            "settings.announcements",
+            {"enabled": subscribed},
+            f"turn announcements {'on' if subscribed else 'off'} for this group",
+        )
+        if pending:
+            return pending
         is_group = is_group_jid(deps.whatsapp_jid)
 
         # Identity comes from the run's own user row (deps.user_id), never from
@@ -214,6 +223,14 @@ async def _set_send_announcements(deps: AgentDeps, number: int, subscribed: bool
         )
         if refusal:
             return refusal
+        pending = await group_action_gate(
+            deps,
+            "settings.send_announcements",
+            {"number": number, "enabled": subscribed},
+            f"turn scheduled message {number} {'on' if subscribed else 'off'} for this group",
+        )
+        if pending:
+            return pending
         # Identity comes from the run's own user row, never from arguments.
         user = deps.db.get(User, deps.user_id)
         if user is None:
@@ -260,6 +277,15 @@ async def clean_user_data(
     refusal = group_admin_refusal(ctx.deps, "delete this group's data", "/clean")
     if refusal:
         return refusal
+    # In a group, only after the admin's own next message confirms it in code.
+    what = {
+        "messages": "delete this group's conversation history",
+        "data": "delete this group's history and documents",
+        "all": "delete everything about this group (history, documents, notes, settings)",
+    }[level]
+    pending = await group_action_gate(ctx.deps, "clean_user_data", {"level": level}, what)
+    if pending:
+        return pending
 
     try:
         result = handle_clean_command(

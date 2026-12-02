@@ -27,3 +27,9 @@ docker compose run --rm --no-deps --user root --entrypoint chown api -R appuser:
 docker compose up -d
 ```
 New volumes need nothing: Docker copies the image directory's ownership on first mount
+
+## Container hardening and Redis memory
+
+- Every service in `docker-compose.yml` has `security_opt: [no-new-privileges:true]` and a process limit (`deploy.resources.limits.pids`; set generously, not measured: raise one if a container logs `fork: retry` or `Resource temporarily unavailable`). The three Node clients and Redis also run with `read_only: true` and `tmpfs: /tmp`: they write only to their volumes (Baileys session, Redis `/data`). `api`, `worker`, `postgres` and `whisper` do not, because they write to `/app`, model caches or run directories.
+- Redis runs `--maxmemory 200mb --maxmemory-policy noeviction` inside its 256M container limit (the rest covers AOF rewrite and client buffers). `noeviction`, not an LRU policy: Streams (jobs, PDFs, scheduled sends), dedup markers, the broadcast lease, rate-limit counters and `/link` codes must never be evicted silently. A full Redis refuses writes loudly (enqueues fail) until TTLs and stream trims drain it; if a deployment's dataset really exceeds 200 MB, raise the container limit and `--maxmemory` together.
+- The AI API image is `python:3.11-slim-trixie` (Debian 13): `ffmpeg` 7 and `poppler-utils` 25 parse users' audio and PDFs, so rebuild with `docker compose build --pull api` to take Debian security updates.

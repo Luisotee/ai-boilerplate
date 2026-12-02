@@ -74,6 +74,8 @@ class Settings(BaseSettings):
 
     # CORS
     cors_origins: str = ""  # Comma-separated allowed origins
+    # Swagger UI, ReDoc and openapi.json answer without a key, so they are opt-in.
+    api_docs_enabled: bool = False
 
     # Rate Limiting
     rate_limit_global: int = 30  # requests per minute

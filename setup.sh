@@ -785,9 +785,13 @@ DOC_TG_PORT=$(env_port TELEGRAM_PORT 3003)
 DOC_ADMINER_PORT=$(env_port ADMINER_PORT 8080)
 
 echo -e "  ${BOLD}Documentation${NC}"
-echo "    AI API:     http://localhost:${DOC_API_PORT}/docs"
-echo "    WhatsApp:   http://localhost:${DOC_WA_PORT}/docs"
-echo "    Cloud API:  http://localhost:${DOC_CLOUD_PORT}/docs"
-echo "    Telegram:   http://localhost:${DOC_TG_PORT}/docs (requires --profile telegram)"
+if [ "$(env_value API_DOCS_ENABLED)" = "true" ]; then
+  echo "    AI API:     http://localhost:${DOC_API_PORT}/docs"
+  echo "    WhatsApp:   http://localhost:${DOC_WA_PORT}/docs"
+  echo "    Cloud API:  http://localhost:${DOC_CLOUD_PORT}/docs"
+  echo "    Telegram:   http://localhost:${DOC_TG_PORT}/docs (requires --profile telegram)"
+else
+  echo "    API docs are off (they need no key): set API_DOCS_ENABLED=true in .env to serve /docs"
+fi
 echo "    DB Admin:   http://localhost:${DOC_ADMINER_PORT} (requires --profile dev)"
 echo ""

@@ -9,7 +9,7 @@ from ...logger import logger
 from ...runtime_config import runtime_config
 from ..core import AgentDeps, agent
 from ._db import safe_rollback
-from ._group import group_admin_refusal, is_trusted_sender
+from ._group import group_action_gate, group_admin_refusal, is_trusted_sender
 
 # A group rewrite by a non-admin is refused when less than this share of the
 # previous document survives it (see is_destructive_rewrite).
@@ -183,6 +183,15 @@ async def memory(ctx: RunContext[AgentDeps], operations: list[MemoryOperation]) 
             )
             if refusal:
                 return refusal
+            # Then the admin's own next message must confirm it (no-op outside groups).
+            pending = await group_action_gate(
+                ctx.deps,
+                "memory",
+                {"operations": [op.model_dump() for op in operations]},
+                "remove most of this group's memory",
+            )
+            if pending:
+                return pending
 
         # Compare tidied: tidying a legacy document alone is not a change, and
         # must not replace the /memories undo backup with a near-copy.
