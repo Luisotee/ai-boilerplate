@@ -41,6 +41,7 @@ from ..logger import logger
 from ..runtime_config import runtime_config
 from ..surfaces import delivers_through_chat_client
 from ..whatsapp.client import SharedGroup
+from ..whatsapp.exceptions import WhatsAppClientError
 
 #: Concurrent live membership lookups against the chat client.
 _LIVE_CHECK_CONCURRENCY = 5
@@ -116,7 +117,15 @@ async def filter_live_members(deps, user: User, groups: list[SharedGroup]) -> li
 
     async def _is_member(group: SharedGroup) -> bool:
         async with semaphore:
-            return await deps.whatsapp_client.is_group_member(group.group_jid, identity)
+            try:
+                return await deps.whatsapp_client.is_group_member(group.group_jid, identity)
+            except WhatsAppClientError as exc:
+                # The bot was removed from (or can't see) this group: Telegram
+                # answers 403/422. It can't be shown as shared, which only ever
+                # narrows the list, so one stale group doesn't block the rest.
+                if exc.status_code in (403, 422):
+                    return False
+                raise
 
     try:
         results = await asyncio.gather(*(_is_member(g) for g in groups))

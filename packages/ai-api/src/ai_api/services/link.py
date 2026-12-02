@@ -135,14 +135,17 @@ async def _is_locked(redis: Redis, user_id: str) -> bool:
 
 
 async def _record_failure(redis: Redis, user_id: str) -> None:
-    """Count one failed redemption. SET NX with the TTL first, so a crash between
-    the two calls can never leave a counter without an expiry (a permanent lock)."""
+    """Count one failed redemption (INCR + EXPIRE NX in one transaction, so a
+    counter never lacks an expiry, which would be a permanent lock)."""
     for key, window in (
         (_FAIL_USER_KEY.format(user_id=user_id), LINK_FAIL_WINDOW_SECONDS),
         (_FAIL_ALL_KEY, LINK_GLOBAL_WINDOW_SECONDS),
     ):
-        await redis.set(key, 0, nx=True, ex=window)
-        await redis.incr(key)
+        # One MULTI/EXEC: the counter can never exist without its expiry.
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.incr(key)
+            pipe.expire(key, window, nx=True)
+            await pipe.execute()
 
 
 async def consume_link_code(

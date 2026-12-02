@@ -119,12 +119,17 @@ async def group_action_gate(
                     # Same message, same run: still waiting for the admin.
                     return _pending_text(summary, pending["nonce"])
                 words = _confirm_words(pending["nonce"])
+                # A Baileys private message stores no sender_jid: the chat's own JID
+                # stands for the sender there, never inside a group.
+                in_group = is_group_jid(deps.whatsapp_jid)
                 confirmed = any(
-                    r.sender_jid == sender and words in (r.content or "").lower() for r in rows
+                    (r.sender_jid if in_group else (r.sender_jid or deps.whatsapp_jid)) == sender
+                    and words in (r.content or "").lower()
+                    for r in rows
                 )
                 # In a group the sender must be a confirmed admin now; from a private
                 # chat (force=True) the action itself re-checks the live admin role.
-                admin_ok = deps.is_group_admin is True or not is_group_jid(deps.whatsapp_jid)
+                admin_ok = deps.is_group_admin is True or not in_group
                 if confirmed and admin_ok and await redis.delete(key) == 1:
                     logger.info(f"group_action_gate: {action} confirmed by its admin")
                     return None
