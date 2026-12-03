@@ -1,14 +1,17 @@
-"""Reminders and recurring messages: one tool with create / list / cancel.
+"""Reminders and recurring messages: one tool with create / list / update / cancel.
 
 The model passes the user's intent in the schedule grammar of
 ``services/schedule.py`` and never computes a date itself. Identity comes from
 ``ctx.deps`` only. A task delivers to the chat it belongs to: in a group, that
-group (create/cancel by a confirmed admin, fail closed, ``group_admin_refusal``;
-any member may list). From a PRIVATE chat, ``group_name`` schedules into a group
+group (create/update/cancel by a confirmed admin, fail closed,
+``group_admin_refusal``; any member may list). From a PRIVATE chat, ``group_name`` schedules into a group
 the user shares with the bot (strict match, like ``send_group_message``) where
 they are a confirmed admin, asked live of the chat client; the task stores the
 requester as ``created_from_user_id`` and the scheduler re-checks membership and
-admin role before every run (``services/task_creator.py``).
+admin role before every run (``services/task_creator.py``). ``update`` changes a
+task's schedule and/or text in place and follows cancel's gates exactly: the
+admin's confirmation in a group, and the live admin re-check for a task this
+private chat scheduled into a group.
 """
 
 import uuid
@@ -30,7 +33,6 @@ from ...services.schedule import format_local
 from ...services.scheduled_tasks import (
     TaskError,
     TaskNotFound,
-    cancel_task,
     create_task,
     describe_task,
     find_task,
@@ -38,6 +40,7 @@ from ...services.scheduled_tasks import (
     list_tasks_created_from,
     short_id,
     task_timezone,
+    update_task,
 )
 from ...services.shared_groups import (
     match_shared_group,
@@ -159,19 +162,20 @@ def _same_group(deps: AgentDeps, group_name: str) -> bool:
 @agent.tool(prepare=scheduled_tasks_enabled)
 async def manage_scheduled_tasks(
     ctx: RunContext[AgentDeps],
-    action: Literal["create", "list", "cancel"],
+    action: Literal["create", "list", "update", "cancel"],
     schedule: str | None = None,
     text: str | None = None,
-    kind: Literal["reminder", "agent"] = "reminder",
+    kind: Literal["reminder", "agent"] | None = None,
     task_id: str | None = None,
     group_name: str | None = None,
 ) -> str:
     """
-    Create, list or cancel reminders and recurring messages, when the user wants
-    to be reminded or wants a message at a set time or on a schedule. In a group,
-    a group admin schedules there. From a private chat, pass group_name to
-    schedule into (or cancel from) a group you share with the bot where the user
-    is an admin.
+    Create, list, update or cancel reminders and recurring messages, when the user
+    wants to be reminded or wants a message at a set time or on a schedule. In a
+    group, a group admin schedules there. From a private chat, pass group_name to
+    schedule into (or update or cancel in) a group you share with the bot where the
+    user is an admin. To change a task's time or text use update, never cancel and
+    create again.
 
     Never compute dates yourself: pass the user's timing in `schedule`, as one of
     - once: "in 30m", "in 2h", "tomorrow at 9:00", "monday at 9:00",
@@ -182,14 +186,18 @@ async def manage_scheduled_tasks(
     next run exactly as returned.
 
     Args:
-        action: "list" shows this chat's tasks
-        schedule: For create: when
+        action: "list" shows this chat's tasks; "update" changes one in place
+        schedule: For create: when. For update: the new full schedule, only if the
+            time changes ("every day at 12:50")
         text: For create: the reminder text, or for kind "agent" the instruction
-            to carry out at each run
-        kind: "reminder" sends `text` as is; "agent" runs it and sends the result
-            (only when something must be looked up or produced at run time)
-        task_id: For cancel: the id shown by list, like "ab12cd34"
-        group_name: Private chat only: the exact name of the group to schedule into
+            to carry out at each run. For update: the new text, only if it changes
+        kind: For create: "reminder" (default) sends `text` as is; "agent" runs it
+            and sends the result (only when something must be looked up or
+            produced at run time). Omit on update: the kind never changes; only if
+            the user asks for a different kind, create a new task
+        task_id: For update or cancel: the id shown by list, like "ab12cd34"
+        group_name: Private chat only: the exact name of the group to schedule
+            into, or to update or cancel in
     """
     logger.info(f"⏰ TOOL CALLED: manage_scheduled_tasks (action={action}, kind={kind})")
     deps = ctx.deps
@@ -220,20 +228,25 @@ async def manage_scheduled_tasks(
                 "An admin can ask me."
             )
 
-        # Scheduling into, or cancelling in, a group: the admin's own next message
-        # must confirm (in a group, or from private with group_name).
-        if action in ("create", "cancel") and (in_group or group_name is not None):
-            what = (
-                f"cancel scheduled task {task_id}"
-                if action == "cancel"
-                else f"schedule a {kind} ({schedule}): {(text or '')[:200]!r}"
-            )
+        # Scheduling into, changing or cancelling in a group: the admin's own next
+        # message must confirm (in a group, or from private with group_name).
+        if action in ("create", "update", "cancel") and (in_group or group_name is not None):
+            if action == "cancel":
+                what = f"cancel scheduled task {task_id}"
+            elif action == "update":
+                what = (
+                    f"change scheduled task {task_id} (schedule: {schedule!r}, "
+                    f"text: {(text or '')[:200]!r})"
+                )
+            else:
+                what = f"schedule a {kind or 'reminder'} ({schedule}): {(text or '')[:200]!r}"
             pending = await group_action_gate(
                 deps,
                 "manage_scheduled_tasks",
                 {
                     "action": action,
-                    "kind": kind,
+                    # Only create takes a kind; its default is what an omitted one means.
+                    "kind": (kind or "reminder") if action == "create" else "",
                     # Whitespace/case-insensitive: the model re-sending the same
                     # task slightly reworded must not need a new code.
                     "schedule": " ".join((schedule or "").lower().split()),
@@ -247,9 +260,19 @@ async def manage_scheduled_tasks(
             if pending:
                 return pending
 
-        if action == "cancel":
-            return await _cancel(deps, task_id or "", group_name, in_group)
+        if action in ("update", "cancel"):
+            return await _change(
+                deps,
+                action,
+                task_id or "",
+                group_name,
+                in_group,
+                schedule=schedule,
+                text=text,
+                kind=kind,
+            )
 
+        kind = kind or "reminder"
         if group_name is not None:
             return await _create_in_group(deps, group_name, kind, text, schedule)
 
@@ -325,19 +348,55 @@ async def _create_in_group(deps: AgentDeps, group_name: str, kind, text, schedul
     )
 
 
-async def _cancel(deps: AgentDeps, ref: str, group_name: str | None, in_group: bool) -> str:
-    """Cancel one of this chat's tasks, or (private) one it scheduled into a group."""
+def _apply_change(
+    deps: AgentDeps,
+    action: str,
+    task,
+    where: str,
+    *,
+    schedule: str | None,
+    text: str | None,
+    kind: str | None,
+) -> str:
+    """Cancel or update ``task`` (already authorised) and say what happened."""
+    if action == "cancel":
+        task.status = "cancelled"
+        task.next_run_at = None
+        deps.db.commit()
+        return f"Cancelled #{short_id(task)}{where} ({task.schedule})."
+    task = update_task(deps.db, task, schedule_text=schedule, text=text, kind=kind)
+    deps.db.commit()
+    tz = task_timezone(task)
+    upcoming = f", next run {format_local(task.next_run_at, tz)}" if task.next_run_at else ""
+    return (
+        f"Updated #{short_id(task)}{where}: {task.schedule} ({tz.key}){upcoming}. "
+        f'Text: "{task.text}".'
+    )
+
+
+async def _change(
+    deps: AgentDeps,
+    action: str,
+    ref: str,
+    group_name: str | None,
+    in_group: bool,
+    *,
+    schedule: str | None,
+    text: str | None,
+    kind: str | None,
+) -> str:
+    """Update or cancel one of this chat's tasks, or (private) one it scheduled into a group."""
+    change = {"schedule": schedule, "text": text, "kind": kind}
     if in_group or group_name is None:
         try:
-            task = cancel_task(deps.db, deps.user_id, ref)
-            deps.db.commit()
-            return f"Cancelled #{short_id(task)} ({task.schedule})."
+            task = find_task(deps.db, deps.user_id, ref)
         except TaskNotFound:
             # Only "none of this chat's": an invalid or ambiguous id is never
-            # resolved by cancelling a task scheduled into a group instead.
+            # resolved by changing a task scheduled into a group instead.
             if in_group:
                 raise
-            deps.db.rollback()
+        else:
+            return _apply_change(deps, action, task, "", **change)
     # A task this private chat scheduled into a group (user_id never matches NULL).
     task = find_task(deps.db, None, ref, created_from=deps.user_id)
     if group_name is not None and not match_shared_group(
@@ -350,27 +409,32 @@ async def _cancel(deps: AgentDeps, ref: str, group_name: str | None, in_group: b
     try:
         is_member, is_admin = await _admin_status(deps, platform, user, task.address)
     except Exception:
-        logger.warning("Cancel of task %s: admin lookup failed", task.id, exc_info=True)
+        logger.warning("%s of task %s: admin lookup failed", action, task.id, exc_info=True)
         raise _Refusal(
-            "I couldn't confirm you're still an admin of that group, so I didn't cancel it. "
+            "I couldn't confirm you're still an admin of that group, so I didn't change it. "
             "Please try again shortly."
         ) from None
     if not (is_member and is_admin is True):
-        raise _Refusal("Only an admin of that group can cancel its scheduled messages.")
+        raise _Refusal("Only an admin of that group can change its scheduled messages.")
     if group_name is None:
         # Reached without group_name, so the confirmation in manage_scheduled_tasks
-        # didn't run: the admin's own next message must confirm this cancel too.
+        # didn't run: the admin's own next message must confirm this change too.
         pending = await group_action_gate(
             deps,
             "manage_scheduled_tasks",
-            {"action": "cancel", "task_id": ref},
-            f"cancel scheduled task {short_id(task)} for the group "
-            f'"{_group_name(deps.db, task.user_id)}"',
+            {"action": "cancel", "task_id": ref}
+            if action == "cancel"
+            else {
+                "action": action,
+                "task_id": ref,
+                # Whitespace/case-insensitive, like the confirmation above.
+                "schedule": " ".join((schedule or "").lower().split()),
+                "text": " ".join((text or "").lower().split()),
+            },
+            f"{'cancel' if action == 'cancel' else 'change'} scheduled task "
+            f'{short_id(task)} for the group "{_group_name(deps.db, task.user_id)}"',
             force=True,
         )
         if pending:
             return pending
-    task.status = "cancelled"
-    task.next_run_at = None
-    deps.db.commit()
-    return f"Cancelled #{short_id(task)} in {_group_name(deps.db, task.user_id)} ({task.schedule})."
+    return _apply_change(deps, action, task, f" in {_group_name(deps.db, task.user_id)}", **change)
