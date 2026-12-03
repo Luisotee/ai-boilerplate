@@ -4,8 +4,8 @@ The model passes the user's intent in the schedule grammar of
 ``services/schedule.py`` and never computes a date itself. Identity comes from
 ``ctx.deps`` only. A task delivers to the chat it belongs to: in a group, that
 group (create/update/cancel by a confirmed admin, fail closed,
-``group_admin_refusal``; any member may list). From a PRIVATE chat, ``group_name`` schedules into a group
-the user shares with the bot (strict match, like ``send_group_message``) where
+``group_admin_refusal``; any member may list). From a PRIVATE chat, ``group_name``
+schedules into a group the user shares with the bot (strict match, like ``send_group_message``) where
 they are a confirmed admin, asked live of the chat client; the task stores the
 requester as ``created_from_user_id`` and the scheduler re-checks membership and
 admin role before every run (``services/task_creator.py``). ``update`` changes a
