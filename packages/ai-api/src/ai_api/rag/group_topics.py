@@ -47,6 +47,7 @@ from ..database import (
     SessionLocal,
 )
 from ..embeddings import EmbeddingService
+from ..history_format import history_stamp
 from ..logger import logger
 from ..runtime_config import runtime_config
 from .conversation import format_transcript
@@ -779,11 +780,11 @@ def format_topic_results(matches: Sequence[TopicMatch]) -> str:
         return "No relevant topics found in this group's past conversations."
     parts = []
     for i, m in enumerate(matches, 1):
-        start = m.start_at.strftime("%Y-%m-%d %H:%M")
-        end = m.end_at.strftime("%Y-%m-%d %H:%M")
+        # The bot's zone, like every other view of past messages (history_stamp).
+        start, end = history_stamp(m.start_at), history_stamp(m.end_at)
         parts.append(
             f"=== Topic {i} (similarity: {m.similarity:.2f}) ===\n"
-            f"When: {start} to {end} UTC ({m.message_count} messages)\n"
+            f"When: {start} to {end} ({m.message_count} messages)\n"
             f"Subject: {m.subject}\n"
             f"{m.summary}"
         )

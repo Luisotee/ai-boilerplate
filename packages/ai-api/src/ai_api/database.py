@@ -116,6 +116,11 @@ class ConversationMessage(Base):
     embedding = Column(Vector(3072), nullable=True)  # Google gemini-embedding-001
     embedding_generated_at = Column(DateTime, nullable=True)
 
+    # The tool calls behind an assistant reply (agent/tool_trace.py), replayed in
+    # later history. Null for user rows, old rows and replies without tools.
+    # docs/migrations/2026-12-03-message-tool-calls.sql
+    tool_calls = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+
     # Relationship
     user = relationship("User", back_populates="messages")
 
@@ -686,6 +691,9 @@ class TaskRun(Base):
     # 'sent' | 'silent' | 'skipped' | 'failed' | 'unknown'
     status = Column(String(16), nullable=False, index=True, default="ready")
     message = Column(Text, nullable=True)  # the text to send, once decided
+    # The agent's tool calls behind it (agent/tool_trace.py), saved with the
+    # delivered text as conversation_messages.tool_calls.
+    tool_calls = Column(_JSON, nullable=True)
     error_code = Column(String(64), nullable=True)
     late_seconds = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
@@ -1146,6 +1154,7 @@ def save_message(
     whatsapp_lid: str = None,
     name: str = None,
     whatsapp_message_id: str = None,
+    tool_calls: list | None = None,
 ):
     """Save a message to the database with optional group context and embedding
 
@@ -1164,6 +1173,7 @@ def save_message(
         embedding=embedding,
         embedding_generated_at=datetime.now(UTC) if embedding else None,
         whatsapp_message_id=whatsapp_message_id,
+        tool_calls=tool_calls,
     )
     db.add(message)
     db.commit()

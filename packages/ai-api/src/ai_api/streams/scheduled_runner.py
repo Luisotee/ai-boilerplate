@@ -226,6 +226,9 @@ def settle(
     run.status = status
     run.error_code = error_code
     run.finished_at = now
+    # Every terminal path settles here: the trace was only carried to the
+    # history row (record), so it never lingers on a finished run.
+    run.tool_calls = None
     if task is not None:
         apply_outcome(task, status, error_code, now, retry_at=retry_at)
 
@@ -244,6 +247,7 @@ def record(
     error_code: str | None = None,
     *,
     history_text: str | None = None,
+    tool_calls: list | None = None,
     provably_not_sent: bool = False,
 ) -> bool:
     """Settle a run that is still in ``expected`` (and save the delivered text) in one commit.
@@ -275,7 +279,12 @@ def record(
         settle(db, run, task, status, error_code, now, retry_at=retry_at)
         if history_text is not None and task is not None:
             db.add(
-                ConversationMessage(user_id=task.user_id, role="assistant", content=history_text)
+                ConversationMessage(
+                    user_id=task.user_id,
+                    role="assistant",
+                    content=history_text,
+                    tool_calls=tool_calls,
+                )
             )
         db.commit()
         return True
@@ -371,14 +380,17 @@ def _prepare(run_id: uuid.UUID, now: datetime) -> _Job | None:
         db.close()
 
 
-def _mark_ready(run_id: uuid.UUID, text: str) -> bool:
-    """running → ready with the text to send (conditional)."""
+def _mark_ready(run_id: uuid.UUID, text: str, tool_calls: list | None = None) -> bool:
+    """running → ready with the text to send and its tool calls (conditional)."""
     db = SessionLocal()
     try:
         won = (
             db.query(TaskRun)
             .filter(TaskRun.id == run_id, TaskRun.status == RUNNING)
-            .update({"status": READY, "message": text}, synchronize_session=False)
+            .update(
+                {"status": READY, "message": text, "tool_calls": tool_calls},
+                synchronize_session=False,
+            )
         )
         db.commit()
         return bool(won)
@@ -417,8 +429,12 @@ def agent_prompt(job: _Job, now: datetime) -> str:
     )
 
 
-async def _agent_reply(job: _Job, now: datetime) -> str | None:
-    """Run the task's prompt in a fresh session; None = nothing to send."""
+async def _agent_reply(job: _Job, now: datetime) -> tuple[str, list | None] | None:
+    """Run the task's prompt in a fresh session: the text and its tool calls.
+
+    None = nothing to send. The tool calls (``AgentDeps.tool_trace``) are saved
+    with the delivered text, so a later chat turn sees what the figures came from.
+    """
     from ..agent import AgentDeps, get_ai_response
     from ..embeddings import create_embedding_service
     from ..formatting import markdown_to_whatsapp
@@ -447,7 +463,8 @@ async def _agent_reply(job: _Job, now: datetime) -> str | None:
     reply = markdown_to_whatsapp(reply)
     if is_silent(reply):
         return None
-    return join_bursts(reply) or None
+    text = join_bursts(reply)
+    return (text, deps.tool_trace) if text else None
 
 
 async def process_scheduled_run(run_id: str) -> None:
@@ -477,7 +494,7 @@ async def _process(run_id: uuid.UUID) -> None:
         await asyncio.to_thread(record_creator_verdict, run_id, RUNNING, verdict)
         return
     try:
-        text = await _agent_reply(job, now)
+        reply = await _agent_reply(job, now)
     except MODEL_ERRORS:
         logger.error("Scheduled run %s: AI model failed", run_id, exc_info=True)
         await asyncio.to_thread(record, run_id, RUNNING, FAILED, MODEL_ERROR)
@@ -486,11 +503,12 @@ async def _process(run_id: uuid.UUID) -> None:
         logger.error("Scheduled run %s: agent run failed", run_id, exc_info=True)
         await asyncio.to_thread(record, run_id, RUNNING, FAILED, RUN_ERROR)
         return
-    if text is None:
+    if reply is None:
         logger.info("Scheduled run %s: agent answered [SILENT]", run_id)
         await asyncio.to_thread(record, run_id, RUNNING, SILENT)
         return
-    if await asyncio.to_thread(_mark_ready, run_id, text):
+    text, tool_calls = reply
+    if await asyncio.to_thread(_mark_ready, run_id, text, tool_calls):
         logger.info("Scheduled run %s: text ready for the sender", run_id)
     else:
         logger.warning("Scheduled run %s settled during the agent run; not sent", run_id)

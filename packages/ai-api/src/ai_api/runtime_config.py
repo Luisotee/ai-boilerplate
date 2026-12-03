@@ -103,6 +103,15 @@ REGISTRY: tuple[SettingSpec, ...] = (
         "Telegram only.",
     ),
     SettingSpec(
+        "history_tool_results",
+        "bool",
+        True,
+        "conversation",
+        "Replay the tool calls behind the bot's earlier replies in the injected history "
+        "(results only for arithmetic, unit conversion and weather; other tools by name "
+        "only) and store them with new replies. Off: history is dated text only.",
+    ),
+    SettingSpec(
         "bug_reports_enabled",
         "bool",
         True,
@@ -124,8 +133,9 @@ REGISTRY: tuple[SettingSpec, ...] = (
         "str",
         True,
         "conversation",
-        "IANA time zone the bot's scheduled tasks use (e.g. America/Rio_Branco). "
-        "Empty = broadcast_timezone. Applies to tasks created after the change.",
+        "IANA time zone the bot's scheduled tasks use and the dates it reads in chat "
+        "history (e.g. America/Rio_Branco). Empty = broadcast_timezone. For scheduled "
+        "tasks it applies to those created after the change.",
     ),
     SettingSpec(
         "scheduled_tasks_enabled",

@@ -427,6 +427,7 @@ async def process_chat_job_direct(
                 history_text,
                 conversation_type,
                 embedding=assistant_embedding,
+                tool_calls=agent_deps.tool_trace,
             )
             logger.info(f"[Job {job_id}] Assistant message saved with ID: {assistant_msg.id}")
 

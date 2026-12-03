@@ -128,6 +128,9 @@ class Settings(BaseSettings):
     # on Gemini (implicit cache) a 10-step window measured no cache gain and
     # ~6% more input tokens; it targets DeepSeek's prefix cache.
     history_window_step: int = 1
+    # Replay the tool calls behind earlier replies in the history, and store
+    # them with new ones (agent/tool_trace.py). Hot: runtime_config REGISTRY.
+    history_tool_results: bool = True
     # How the bot's own lines are labelled in transcripts the agent reads back
     # (get_chat_history). Overridable at runtime via /admin.
     bot_name: str = "Assistant"

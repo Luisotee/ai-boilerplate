@@ -206,7 +206,7 @@ async def get_group_context(
         transcript = format_transcript(
             messages,
             assistant_label=runtime_config.get("bot_name"),
-            with_timestamps=since is not None,
+            with_timestamps=True,  # the bot's zone, as the "Current date" line (history_stamp)
         )
         logger.info(f"get_group_context: {len(messages)} messages from '{match.subject}'")
         return f'Recent activity in "{match.subject}":\n\n{untrusted_chat_content(transcript)}'
