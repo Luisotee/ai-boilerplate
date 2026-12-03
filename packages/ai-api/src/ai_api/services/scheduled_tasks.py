@@ -1,4 +1,4 @@
-"""Scheduled tasks: create, list and cancel (shared by the agent tool, /admin and /clean).
+"""Scheduled tasks: create, list, update and cancel (shared by the agent tool, /admin and /clean).
 
 The scheduling math is in ``services/schedule.py``; firing is in
 ``streams/scheduler.py`` and delivery in ``streams/scheduled_runner.py``.
@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from ..broadcast_pacing import parse_timezone
 from ..config import settings
-from ..database import ScheduledTask, is_group_jid
+from ..database import ScheduledTask, TaskRun, is_group_jid
 from ..formatting import markdown_to_whatsapp
 from ..logger import logger
 from ..runtime_config import runtime_config
@@ -44,6 +44,9 @@ MAX_AGENT_PROMPT_CHARS = 2000
 AGENT_MAX_DAILY_FIRES = 4
 #: How far ahead the frequency checks look at a recurring schedule.
 _LOOKAHEAD = timedelta(days=8)
+#: A run in one of these states may still settle and rewrite the task
+#: (``scheduled_runner.apply_outcome``), so an update waits for it to end.
+OPEN_RUN_STATUSES = ("dispatched", "running", "ready", "sending")
 #: Shortest id prefix accepted when cancelling.
 MIN_ID_PREFIX = 4
 
@@ -132,6 +135,60 @@ def active_count(db: Session, user_id) -> int:
     )
 
 
+def _clean_text(kind: str, text: str | None) -> str:
+    """A task's text, validated for its kind. Raises ``TaskError``."""
+    text = (text or "").strip()
+    limit = MAX_REMINDER_CHARS if kind == "reminder" else MAX_AGENT_PROMPT_CHARS
+    if not text:
+        raise TaskError("Say what to send (the reminder text, or what the task should do).")
+    if len(text) > limit:
+        raise TaskError(f"That text is too long (max {limit} characters).")
+    if kind == "reminder":
+        # The text is model output and is sent as is: same Markdown rule as replies.
+        text = markdown_to_whatsapp(text).strip() or text
+    return text
+
+
+def _compile_schedule(kind: str, schedule_text: str | None, tz: ZoneInfo, now: datetime):
+    """Parse a schedule and check its frequency limits: ``(schedule, next_run_at)``.
+
+    Raises ``TaskError`` with a user-facing reason.
+    """
+    try:
+        schedule = parse_schedule(schedule_text or "", tz, now)
+    except ScheduleError as e:
+        raise TaskError(str(e)) from e
+    if not schedule.recurring:
+        return schedule, schedule.run_at
+
+    min_minutes = runtime_config.get("scheduled_tasks_min_interval_minutes")
+    next_run_at = next_fire(
+        tz=tz,
+        after=now,
+        cron_expr=schedule.cron_expr,
+        interval_seconds=schedule.interval_seconds,
+    )
+    if next_run_at is None:
+        raise TaskError("That schedule never fires.")
+    # Measured from the first slot, not from now: '* * 1 * *' has no slot in
+    # the next 8 days but fires every minute on the 1st.
+    slots = upcoming(schedule, tz, next_run_at - timedelta(seconds=1), _LOOKAHEAD)
+    gap = (
+        timedelta(seconds=schedule.interval_seconds)
+        if schedule.interval_seconds
+        else min_gap(slots)
+    )
+    if gap is not None and gap < timedelta(minutes=min_minutes):
+        raise TaskError(
+            f"That repeats too often: the shortest allowed gap is {min_minutes} minutes."
+        )
+    if kind == "agent" and max_per_day(slots) > AGENT_MAX_DAILY_FIRES:
+        raise TaskError(
+            f"A task that runs the assistant may fire at most {AGENT_MAX_DAILY_FIRES} times a day."
+        )
+    return schedule, next_run_at
+
+
 def create_task(
     db: Session,
     *,
@@ -150,15 +207,7 @@ def create_task(
     now = now or utcnow()
     if kind not in KINDS:
         raise TaskError("kind must be 'reminder' or 'agent'.")
-    text = (text or "").strip()
-    limit = MAX_REMINDER_CHARS if kind == "reminder" else MAX_AGENT_PROMPT_CHARS
-    if not text:
-        raise TaskError("Say what to send (the reminder text, or what the task should do).")
-    if len(text) > limit:
-        raise TaskError(f"That text is too long (max {limit} characters).")
-    if kind == "reminder":
-        # The text is model output and is sent as is: same Markdown rule as replies.
-        text = markdown_to_whatsapp(text).strip() or text
+    text = _clean_text(kind, text)
 
     if not delivers_through_chat_client(client_id, address):
         # Defense in depth (the agent tool is hidden there): nothing could deliver it.
@@ -171,10 +220,8 @@ def create_task(
         )
 
     tz = bot_timezone()
-    try:
-        schedule = parse_schedule(schedule_text, tz, now)
-    except ScheduleError as e:
-        raise TaskError(str(e)) from e
+    # Parsed before the count so a bad schedule is reported as such.
+    schedule, next_run_at = _compile_schedule(kind, schedule_text, tz, now)
 
     max_tasks = runtime_config.get("scheduled_tasks_max_per_chat")
     if active_count(db, user_id) >= max_tasks:
@@ -182,36 +229,6 @@ def create_task(
             f"This chat already has {max_tasks} active scheduled tasks, the most allowed. "
             "Cancel one first."
         )
-
-    if schedule.recurring:
-        min_minutes = runtime_config.get("scheduled_tasks_min_interval_minutes")
-        next_run_at = next_fire(
-            tz=tz,
-            after=now,
-            cron_expr=schedule.cron_expr,
-            interval_seconds=schedule.interval_seconds,
-        )
-        if next_run_at is None:
-            raise TaskError("That schedule never fires.")
-        # Measured from the first slot, not from now: '* * 1 * *' has no slot in
-        # the next 8 days but fires every minute on the 1st.
-        slots = upcoming(schedule, tz, next_run_at - timedelta(seconds=1), _LOOKAHEAD)
-        gap = (
-            timedelta(seconds=schedule.interval_seconds)
-            if schedule.interval_seconds
-            else min_gap(slots)
-        )
-        if gap is not None and gap < timedelta(minutes=min_minutes):
-            raise TaskError(
-                f"That repeats too often: the shortest allowed gap is {min_minutes} minutes."
-            )
-        if kind == "agent" and max_per_day(slots) > AGENT_MAX_DAILY_FIRES:
-            raise TaskError(
-                f"A task that runs the assistant may fire at most {AGENT_MAX_DAILY_FIRES} "
-                "times a day."
-            )
-    else:
-        next_run_at = schedule.run_at
 
     task = ScheduledTask(
         user_id=user_id,
@@ -238,6 +255,78 @@ def create_task(
     logger.info(
         "Scheduled task %s created (%s, %s, next %s)", task.id, kind, task.schedule, next_run_at
     )
+    return task
+
+
+def update_task(
+    db: Session,
+    task: ScheduledTask,
+    *,
+    schedule_text: str | None = None,
+    text: str | None = None,
+    kind: str | None = None,
+    now: datetime | None = None,
+) -> ScheduledTask:
+    """Change an active task's schedule and/or text (not committed). Raises ``TaskError``.
+
+    The row is re-read ``FOR UPDATE``: the scheduler takes due rows with
+    ``SKIP LOCKED``, so it can't fire the old slot while the new one is being
+    written, and a slot it already fired runs to its end as before (slots are
+    unique per ``(task_id, scheduled_for)``). A new schedule is parsed in the
+    bot's current zone and arms the first slot after now, so "at 12:50, from
+    today" fires today when 12:50 is still ahead. The kind can't change (a
+    different ``kind`` is refused). The failure streak restarts at 0: the user
+    is changing what the task does or when, usually to fix what failed.
+    """
+    now = now or utcnow()
+    schedule_text = (schedule_text or "").strip() or None
+    if text is not None and not text.strip():
+        text = None
+    if schedule_text is None and text is None:
+        raise TaskError("Say what to change: the time (schedule) and/or the text.")
+    locked = (
+        db.query(ScheduledTask)
+        .filter(ScheduledTask.id == task.id)
+        .with_for_update()
+        .populate_existing()
+        .one_or_none()
+    )
+    if locked is None or locked.status != "active":
+        raise TaskError(
+            f"Scheduled task #{short_id(task)} is not active; to send again, create a new one."
+        )
+    task = locked
+    if kind is not None and kind != task.kind:
+        raise TaskError("A task's kind can't change in an update: repeat it without `kind`.")
+    open_runs = (
+        db.query(func.count(TaskRun.id))
+        .filter(TaskRun.task_id == task.id, TaskRun.status.in_(OPEN_RUN_STATUSES))
+        .scalar()
+        or 0
+    )
+    if open_runs:
+        # Its outcome is applied to the task when it ends and reads the schedule
+        # then: a recurring task just made a one-shot would be marked completed.
+        raise TaskError(
+            f"Scheduled task #{short_id(task)} has a run in progress, which can take over an "
+            "hour to end; try to change it later, or cancel it and create a new one now."
+        )
+    # Everything is validated before the row changes.
+    new_text = _clean_text(task.kind, text) if text is not None else None
+    if schedule_text is not None:
+        tz = bot_timezone()
+        schedule, next_run_at = _compile_schedule(task.kind, schedule_text, tz, now)
+    if new_text is not None:
+        task.text = new_text
+    if schedule_text is not None:
+        task.schedule = schedule.description
+        task.run_at = schedule.run_at
+        task.cron_expr = schedule.cron_expr
+        task.interval_seconds = schedule.interval_seconds
+        task.timezone = tz.key
+        task.next_run_at = next_run_at
+    task.consecutive_failures = 0
+    logger.info("Scheduled task %s updated (%s, next %s)", task.id, task.schedule, task.next_run_at)
     return task
 
 

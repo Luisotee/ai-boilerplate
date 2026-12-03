@@ -87,6 +87,7 @@ class _Send:
     client_id: str | None
     address: str
     text: str
+    tool_calls: list | None = None
 
 
 # --- DB steps (sync; run through asyncio.to_thread) -------------------------
@@ -163,6 +164,7 @@ def _prepare(run_id: uuid.UUID) -> _Send | None:
             client_id=task.client_id,
             address=task.address,
             text=run.message,
+            tool_calls=run.tool_calls,
         )
     finally:
         db.close()
@@ -189,7 +191,14 @@ async def _deliver_to(send: _Send) -> None:
 async def _record_sent(send: _Send) -> None:
     for attempt in range(1, SENT_RECORD_ATTEMPTS + 1):
         try:
-            await asyncio.to_thread(record, send.run_id, SENDING, SENT, history_text=send.text)
+            await asyncio.to_thread(
+                record,
+                send.run_id,
+                SENDING,
+                SENT,
+                history_text=send.text,
+                tool_calls=send.tool_calls,
+            )
             return
         except Exception:
             if attempt == SENT_RECORD_ATTEMPTS:

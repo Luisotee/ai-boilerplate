@@ -1,6 +1,7 @@
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 
 import httpx
 from pydantic_ai import Agent, RunContext, ToolDefinition
@@ -13,6 +14,7 @@ from ..embeddings import EmbeddingService
 from ..logger import logger
 from ..reply_media import ReplyImage
 from ..runtime_config import runtime_config
+from ..services.scheduled_tasks import bot_timezone
 from ..services.shared_groups import shared_group_tools_available
 from ..surfaces import renders_markdown, surface_of
 from ..whatsapp import WhatsAppClient
@@ -65,6 +67,10 @@ class AgentDeps:
     #: reply; a tool that produces an image URL can append here instead of
     #: relying on the model to repeat it.
     reply_media: list[ReplyImage] = field(default_factory=list)
+    #: The run's tool calls, set by get_ai_response once it finishes
+    #: (tool_trace.extract_tool_trace) and saved with the reply as
+    #: conversation_messages.tool_calls. None: no tools, or switched off.
+    tool_trace: list[dict] | None = None
 
 
 #: The only tools a scheduled agent run may use: read-only ones. Nothing that
@@ -324,6 +330,32 @@ async def bug_report_guidance(ctx: RunContext[AgentDeps]) -> str:
     follows BUG_REPORTS_ENABLED, which also hides the tool (``prepare`` hook).
     """
     return _BUG_REPORT_GUIDANCE if runtime_config.get("bug_reports_enabled") else ""
+
+
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+@instruction_hook("Current date")
+async def inject_current_date(ctx: RunContext[AgentDeps]) -> str:
+    """The date and hour in the bot's zone, and how to read the dates in the history.
+
+    An instructions hook so an ``/admin`` prompt override can't drop it. The
+    hour only, not the minute: the line sits in the cached prompt prefix, so it
+    changes once an hour rather than on every message. Keep it after the hooks
+    that are the same for every chat and before the core memory.
+    """
+    now = datetime.now(bot_timezone())
+    return (
+        f"\n\nToday is {now:%Y-%m-%d} ({_WEEKDAYS[now.weekday()]}), "
+        f"between {now:%H}:00 and {now:%H}:59 local time, time zone {bot_timezone().key}. "
+        "Use this date to interpret 'today', 'yesterday', 'last week' and any date "
+        "field; never guess it. Earlier messages, and the transcripts tools return, "
+        "start with when they were sent ([YYYY-MM-DD HH:MM], this time zone): use it "
+        "to tell old figures from current ones, and never start your reply with one. "
+        "Your earlier replies may also show the tool calls behind them: when the "
+        "person says you said something, check them before agreeing, and if you "
+        "didn't say it, say so plainly instead of apologising."
+    )
 
 
 @instruction_hook("Core memory")

@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..database import ConversationMessage
+from ..history_format import history_stamp
 from ..logger import logger
 from ..runtime_config import runtime_config
 from .vector import halfvec_distance, prepare_hnsw_search
@@ -371,9 +372,10 @@ def format_conversation_message(msg: ConversationMessage, is_match: bool = False
     if is_match:
         parts.append("→→→")
 
-    # Add timestamp
-    time_str = msg.timestamp.strftime("%Y-%m-%d %H:%M")
-    parts.append(f"[{time_str}]")
+    # When it was sent, in the bot's zone (history_format.history_stamp)
+    stamp = history_stamp(msg.timestamp)
+    if stamp:
+        parts.append(stamp)
 
     # Add role
     parts.append(f"[{msg.role.upper()}]")
@@ -427,7 +429,8 @@ def format_transcript(
     Args:
         messages: Messages in chronological order.
         assistant_label: Label for the bot's own lines.
-        with_timestamps: Prepend ``[YYYY-MM-DD HH:MM]`` (UTC) to each line.
+        with_timestamps: Prepend ``[YYYY-MM-DD HH:MM]`` (the bot's time zone,
+            ``history_format.history_stamp``) to each line.
         default_user_label: Label for user lines lacking a sender_name (private).
     """
     lines = []
@@ -435,7 +438,7 @@ def format_transcript(
         content = _one_line_each((msg.content or "").strip())
         prefix = ""
         if with_timestamps and msg.timestamp:
-            prefix = f"[{msg.timestamp.strftime('%Y-%m-%d %H:%M')}] "
+            prefix = f"{history_stamp(msg.timestamp)} "
 
         if msg.role == "assistant":
             lines.append(f"{prefix}{assistant_label}: {content}")

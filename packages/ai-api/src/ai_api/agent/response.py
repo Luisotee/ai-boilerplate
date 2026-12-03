@@ -3,8 +3,11 @@ import base64
 from pydantic_ai import AgentRunResultEvent, BinaryContent, RunUsage, UsageLimits
 
 from ..config import settings
+from ..history_format import history_stamp, strip_leading_stamp
 from ..logger import logger
+from ..runtime_config import runtime_config
 from .core import AgentDeps, agent, build_runtime_model
+from .tool_trace import RESULT_ROWS, extract_tool_trace, has_trace, replay_tool_messages
 
 
 async def get_ai_response(
@@ -29,6 +32,9 @@ async def get_ai_response(
 
     Yields:
         str: The final reply text, once the run (including every tool call) finishes
+
+    The run's tool calls land on ``agent_deps.tool_trace`` (``tool_trace.py``)
+    for the caller to save with the reply, unless ``history_tool_results`` is off.
     """
     all_images = []
     if image_data is not None and image_mimetype is not None:
@@ -75,8 +81,13 @@ async def get_ai_response(
         usage_limits=UsageLimits(request_limit=settings.agent_request_limit),
     ):
         if isinstance(event, AgentRunResultEvent):
-            full_response = event.result.output
+            # History lines start with a stamp; a model that copies one must
+            # not show it. Here, not in the sanitiser: the web surface (/v1)
+            # skips that, and this covers every caller.
+            full_response = strip_leading_stamp(event.result.output)
             usage = event.result.usage()
+            if agent_deps is not None:
+                agent_deps.tool_trace = _tool_trace(event.result)
             yield full_response
 
     if isinstance(usage, RunUsage):
@@ -90,6 +101,17 @@ async def get_ai_response(
     logger.info(f"   Final response length: {len(full_response)} characters")
     logger.info(f"   Full response:\n{full_response}")
     logger.info("=" * 80)
+
+
+def _tool_trace(result) -> list[dict] | None:
+    """The run's tool trace to store, or None (switched off, or unreadable)."""
+    try:
+        if not runtime_config.get("history_tool_results"):
+            return None
+        return extract_tool_trace(result.new_messages())
+    except Exception:  # the trace is a hint for later turns, never worth the reply
+        logger.warning("Could not extract the tool trace", exc_info=True)
+        return None
 
 
 def cached_input_tokens(usage: RunUsage) -> int:
@@ -130,11 +152,17 @@ def log_usage(usage: RunUsage) -> None:
 
 
 def format_message_history(db_messages):
-    """
-    Convert database messages to Pydantic AI message format
+    """Stored messages as the Pydantic AI history of the next run.
+
+    Every message starts with when it was sent (``history_stamp``, the bot's
+    zone), so the model can tell an old figure from a current one. An assistant
+    row with a stored ``tool_calls`` trace replays it first, as real tool call
+    and return messages (``tool_trace.replay_tool_messages``), unless
+    ``history_tool_results`` is off. Both depend only on the row, so the
+    history is byte-stable across runs (the provider's prefix cache).
 
     Args:
-        db_messages: List of ConversationMessage objects
+        db_messages: ConversationMessage rows, oldest first
 
     Returns:
         List of messages in Pydantic AI format
@@ -146,11 +174,29 @@ def format_message_history(db_messages):
         UserPromptPart,
     )
 
+    replay_tools = bool(runtime_config.get("history_tool_results"))
+    # Only the newest RESULT_ROWS tool-backed replies replay their results
+    # (a 30-message group window can hold 14 bot replies); older ones keep the
+    # calls. A row changes once, when it ages out.
+    traced = [
+        id(m) for m in db_messages if m.role != "user" and has_trace(getattr(m, "tool_calls", None))
+    ]
+    with_results = set(traced[-RESULT_ROWS:])
     formatted = []
     for msg in db_messages:
+        stamp = history_stamp(getattr(msg, "timestamp", None))
+        content = f"{stamp} {msg.content}" if stamp else msg.content
         if msg.role == "user":
-            formatted.append(ModelRequest(parts=[UserPromptPart(content=msg.content)]))
-        else:
-            formatted.append(ModelResponse(parts=[TextPart(content=msg.content)]))
+            formatted.append(ModelRequest(parts=[UserPromptPart(content=content)]))
+            continue
+        if replay_tools:
+            formatted.extend(
+                replay_tool_messages(
+                    getattr(msg, "id", None),
+                    getattr(msg, "tool_calls", None),
+                    keep_results=id(msg) in with_results,
+                )
+            )
+        formatted.append(ModelResponse(parts=[TextPart(content=content)]))
 
     return formatted

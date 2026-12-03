@@ -69,7 +69,7 @@ async def get_chat_history(
         transcript = format_transcript(
             messages,
             assistant_label=runtime_config.get("bot_name"),
-            with_timestamps=since is not None,
+            with_timestamps=True,  # the bot's zone, as the "Current date" line (history_stamp)
             default_user_label="User",
         )
         logger.info(f"get_chat_history: returned {len(messages)} messages")

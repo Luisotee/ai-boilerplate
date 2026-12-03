@@ -869,6 +869,7 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
             ai_response,
             chat_request.conversation_type,
             embedding=assistant_embedding,
+            tool_calls=agent_deps.tool_trace,
         )
 
         return ChatResponse(response=ai_response)
