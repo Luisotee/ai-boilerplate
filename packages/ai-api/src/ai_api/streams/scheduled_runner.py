@@ -413,8 +413,12 @@ def _mark_ready(run_id: uuid.UUID, text: str, tool_calls: list | None = None) ->
 
 
 def is_failed(text: str) -> bool:
-    """The agent said it could not do the task (the token anywhere)."""
-    return FAILED_TOKEN in text.upper()
+    """The agent said it could not do the task (its reply starts with the token).
+
+    Not "anywhere": a task that summarises a log may quote ``[FAILED]`` in a
+    message that should be sent.
+    """
+    return text.lstrip().upper().startswith(FAILED_TOKEN)
 
 
 def is_silent(text: str) -> bool:
