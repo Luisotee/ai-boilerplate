@@ -208,6 +208,15 @@ services:
         condition: service_healthy
       api:
         condition: service_healthy
+    # The worker has no HTTP server (the api healthcheck would hit nothing): it is
+    # healthy while its process heartbeat, refreshed every minute with a 3-minute
+    # TTL, is in Redis. Overrides the check inherited from the shared image.
+    healthcheck:
+      test: ['CMD', 'python', '-m', 'ai_api.scripts.worker_healthcheck']
+      interval: 60s
+      timeout: 15s
+      start_period: 60s
+      retries: 3
     networks:
       - aiagent-network
     # The worker runs the agent AND parses every PDF (stream:pdf_processing).
@@ -258,7 +267,7 @@ services:
       api:
         condition: service_healthy
     healthcheck:
-      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://localhost:3001/health']
+      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://127.0.0.1:3001/health']
       interval: 30s
       timeout: 10s
       start_period: 10s
@@ -403,7 +412,7 @@ services:
       api:
         condition: service_healthy
     healthcheck:
-      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://localhost:3002/health']
+      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://127.0.0.1:3002/health']
       interval: 30s
       timeout: 10s
       start_period: 10s
@@ -456,7 +465,7 @@ services:
       api:
         condition: service_healthy
     healthcheck:
-      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://localhost:3003/health']
+      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://127.0.0.1:3003/health']
       interval: 30s
       timeout: 10s
       start_period: 10s
