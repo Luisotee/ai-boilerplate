@@ -31,13 +31,13 @@ git -C "$ROOT" status --porcelain -- "${CONTRACT[@]}"                    # uncom
 
 ## 2. Ask a fresh fleetview agent
 
-Run it from the fleetview checkout, with no `-c` (a fresh session) and with `--dangerously-skip-permissions` (headless mode needs it). It takes a few minutes, so give the command a 10-minute timeout. You are Antigravity, so use `agy -p` (or `claude -p` if the user asks for Claude).
+Run it from the fleetview checkout, with no `-c` (a fresh session). The checkout's folder and the headless recipe (the CLI, its flags) are in the agent-mesh guidance in your context (`mesh guidance`). It takes a few minutes, so give the command a 10-minute timeout.
 
-Run it as **one** shell command, exactly as below: shell variables from step 1 don't survive into a new tool call, so `ROOT` is computed again here, before the `cd`. Replace only the file list.
+Run it as **one** shell command, exactly as below: shell variables from step 1 don't survive into a new tool call, so `ROOT` is computed again here, before the `cd`. Replace only the file list, the checkout folder and the headless run.
 
 ```bash
 ROOT=$(git rev-parse --show-toplevel) && FILES="<the changed contract files from step 1, space-separated>" && \
-cd /home/ubuntu/projects/fleetview && agy -p "Run: git -C $ROOT diff origin/main...HEAD -- $FILES. If that command fails or prints nothing, answer 'Unknown: empty or failed diff' and stop; never answer Safe without having read a diff. Otherwise: does it break a Zod schema in lib/bot-api/schemas.ts or a Server Action in lib/actions/? Read-only check: do not modify fleetview files, run write commands, or read .env* files. Answer Safe, Breaking or Needs a FleetView update, with file:line in both repos." --dangerously-skip-permissions
+cd "<fleetview checkout, from the guidance>" && <headless run, from the guidance> "Run: git -C $ROOT diff origin/main...HEAD -- $FILES. If that command fails or prints nothing, answer 'Unknown: empty or failed diff' and stop; never answer Safe without having read a diff. Otherwise: does it break a Zod schema in lib/bot-api/schemas.ts or a Server Action in lib/actions/? Read-only check: do not modify fleetview files, run write commands, or read .env* files. Answer Safe, Breaking or Needs a FleetView update, with file:line in both repos."
 ```
 
 `$ROOT` is this checkout's (or worktree's) top level, so the fleetview agent diffs the branch you are on, not the main checkout.

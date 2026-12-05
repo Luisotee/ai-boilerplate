@@ -31,9 +31,10 @@ Write `$OUT/brief.md` for the fork agents: what the change does and why (from th
 ## 2. Check each fork
 
 ```bash
+# FORKS_DIR: the folder that holds the fork checkouts, from the agent-mesh guidance in your context (`mesh guidance`)
 for fork in castanha-bot curupira-bot; do
-  git -C /home/ubuntu/projects/$fork status --short | head
-  git -C /home/ubuntu/projects/$fork branch --show-current
+  git -C "$FORKS_DIR/$fork" status --short | head
+  git -C "$FORKS_DIR/$fork" branch --show-current
 done
 ```
 
@@ -47,11 +48,7 @@ The task, for each fork (fill in `<fork>`, `<OUT>` and a short `<slug>`):
 
 How to run it depends on where you are:
 - **Inside herdr (`HERDR_ENV=1`):** use `/delegate-claude` with one worker per fork, sized by the diff (`small` for a contained change, `large` when it spans several subsystems or needs adapting to diverged code). Its PRs then get reviewed like any other mesh work.
-- **Otherwise:** run both headless, in parallel and in the background (each can take 10–30 minutes), always with `--dangerously-skip-permissions`:
-  ```bash
-  cd /home/ubuntu/projects/<fork> && claude -p "<task>" --dangerously-skip-permissions > "<OUT>/<fork>.log" 2>&1
-  ```
-  (`agy -p` instead of `claude -p` if you are Antigravity, or if the user asks for it.)
+- **Otherwise:** run both headless, in parallel and in the background (each can take 10–30 minutes), from each fork's checkout, using the headless recipe in the agent-mesh guidance in your context (`mesh guidance`): its flags and the CLI to use (`claude` or `agy`). Send each run's output to `<OUT>/<fork>.log`.
 
 ## 4. Report
 
