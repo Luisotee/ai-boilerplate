@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
+import logging
 import sys
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -36,9 +37,18 @@ if TYPE_CHECKING:
     from .agent.core import AgentDeps
     from .agent.prompt import PromptSection
     from .database import User
-    from .reply_media import ReplyImage
+    from .reply_media import JobMediaItem
     from .runtime_config import SettingSpec
     from .schemas import ChatRequest
+
+logger = logging.getLogger(__name__)
+
+#: Env state as it was before any ``Registry.defaults()`` ran. Pydantic's
+#: ``__setattr__`` adds a key to ``model_fields_set`` and changes its value, so
+#: without these snapshots a second plugin setting the same key would look like
+#: an operator override.
+_ENV_VALUES_AT_STARTUP: dict[str, Any] | None = None
+_ENV_OVERRIDES_AT_STARTUP: frozenset[str] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -97,7 +107,10 @@ class ReplyDraft:
     """One finished reply, handed through reply post-processors before delivery."""
 
     text: str
-    media: list[ReplyImage]
+    #: Job-metadata image entries, in send order (not ``ReplyImage`` objects):
+    #: a post-processor may filter or reorder them. Core re-derives the saved
+    #: history lines from whatever it returns.
+    media: list[JobMediaItem]
     #: The run's tool trace to save; None means "do not save a trace".
     tool_calls: list | None
     deps: AgentDeps
@@ -242,17 +255,44 @@ class Registry:
         add_plugin_specs(specs, source)
 
     def defaults(self, **values: Any) -> None:
-        """Set a core setting only when env didn't (not in ``model_fields_set``).
+        """Set a core setting unless env set it to a non-default value.
 
-        Then re-run the core ``model_validator(mode="after")`` checks against the
-        mutated values by validating a fresh copy; a bad combination raises here.
+        ``setup.sh --update`` copies ``.env.example`` verbatim, so a fresh
+        deployment gets the core defaults as real env values (``BOT_TIMEZONE=``,
+        ``OPENAI_API_MODEL_ID=ai-agent``, ``BROADCAST_TIMEZONE=UTC``). Treating
+        those as "set" would mask the plugin default. A key therefore keeps the
+        plugin value when env left it unset *or* its value equals the core
+        default; a deliberate non-default env value still wins. Then re-run the
+        core ``model_validator(mode="after")`` checks against the mutated values
+        by validating a fresh copy; a bad combination raises here.
         """
+        from pydantic_core import PydanticUndefined
+
         from .config import Settings, settings
 
-        changed = {k: v for k, v in values.items() if k not in settings.model_fields_set}
+        global _ENV_VALUES_AT_STARTUP, _ENV_OVERRIDES_AT_STARTUP
+        if _ENV_VALUES_AT_STARTUP is None or _ENV_OVERRIDES_AT_STARTUP is None:
+            env_values = {key: getattr(settings, key) for key in settings.model_fields_set}
+            overrides = frozenset(
+                key
+                for key, value in env_values.items()
+                if (
+                    Settings.model_fields[key].default is PydanticUndefined
+                    or value != Settings.model_fields[key].default
+                )
+            )
+            _ENV_VALUES_AT_STARTUP, _ENV_OVERRIDES_AT_STARTUP = env_values, overrides
+        env_values = _ENV_VALUES_AT_STARTUP
+
+        changed = {k: v for k, v in values.items() if k not in _ENV_OVERRIDES_AT_STARTUP}
         if not changed:
             return
         for key, value in changed.items():
+            if env_values.get(key) not in (None, ""):
+                logger.info(
+                    "Plugin default for %s overrides an env value that equals the core default",
+                    key,
+                )
             setattr(settings, key, value)
         Settings.model_validate(settings.model_dump())
 

@@ -19,7 +19,7 @@ from ..logger import logger
 from ..plugins import ReplyDraft, reply_postprocessors, run_deps_extenders
 from ..queue.connection import get_redis_client
 from ..queue.utils import delete_job_image, get_job_images, save_job_chunk, set_job_metadata
-from ..reply_media import ReplyMedia, collect_reply_media
+from ..reply_media import ReplyMedia, collect_reply_media, history_lines_for
 from ..services.bug_reports import record_auto_report
 from ..surfaces import (
     delivers_through_chat_client,
@@ -414,10 +414,22 @@ async def process_chat_job_direct(
                 history_text=run_history_text,
             )
             for postprocess in reply_postprocessors():
-                draft = await postprocess(draft)
+                try:
+                    # Hand it a copy: a plugin that mutates the draft and then
+                    # raises must not leave partial edits in the one we keep.
+                    draft = await postprocess(dataclasses.replace(draft, media=list(draft.media)))
+                except Exception:
+                    # A failing plugin must never lose the reply: log it and keep
+                    # the draft from before it ran.
+                    logger.error(f"[Job {job_id}] Reply post-processor failed", exc_info=True)
             full_response = draft.text
-            # ReplyMedia is frozen: rebuild it with the post-processed media.
-            reply_media = dataclasses.replace(reply_media, media=list(draft.media))
+            # ReplyMedia is frozen: rebuild it with the post-processed media and
+            # re-derive history lines, so saved history says what actually went.
+            reply_media = dataclasses.replace(
+                reply_media,
+                media=list(draft.media),
+                history_lines=history_lines_for(list(draft.media)),
+            )
             saved_tool_calls = draft.tool_calls
 
             delivered = render_reply(

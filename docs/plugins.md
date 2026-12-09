@@ -33,7 +33,7 @@ An unknown `BOT` raises. It is called in `main.py` (after `setup_instrumentation
 ### Group 2: Settings
 
 - `reg.settings(specs, source: BaseSettings)` appends to `REGISTRY`. `runtime_config.get(key)` falls back to `getattr(source, key)` for these keys. A duplicate key raises.
-- `reg.defaults(**values)` sets a core setting only when it is not in `settings.model_fields_set` (env wins), then re-runs the core validators.
+- `reg.defaults(**values)` sets a core setting unless env set it to a value other than the core default, then re-runs the core validators. So a value that equals the core default does not mask the plugin's default: `setup.sh --update` copies `.env.example` verbatim (`BOT_TIMEZONE=`, `BROADCAST_TIMEZONE=UTC`, `OPENAI_API_MODEL_ID=ai-agent`) and those still take the plugin's `America/Sao_Paulo` / `castanha` values. A deliberate non-default env value (e.g. `BOT_TIMEZONE=America/Rio_Branco`) wins. Trade-off: on a plugin bot, an operator cannot select exactly the core default through `.env` (e.g. `BROADCAST_TIMEZONE=UTC`), because that value is read as "not set" and the plugin value applies. Use a runtime override (`PATCH /admin/settings`) for a hot key (`bot_timezone`, `broadcast_timezone`), the plugin's own setting, or remove the plugin default.
 - `reg.texts(locale, {key: text})` overrides locale keys; the locale catalog (`ai_api/locale.py`) reads them in `t()`.
 
 ### Group 3: Routes and lifecycle
@@ -120,7 +120,7 @@ They run in `streams/processor.py` after the notices and before `render_reply` a
 @dataclass
 class ReplyDraft:
     text: str
-    media: list[ReplyImage]       # a post-processor may clear it
+    media: list[JobMediaItem]     # job-metadata entries; may filter/reorder/clear
     tool_calls: list | None       # None = don't save the trace
     deps: AgentDeps               # deps.tool_returns, deps.user_text
     job_ext: Mapping[str, str]
@@ -129,7 +129,7 @@ class ReplyDraft:
 reg.reply_postprocessor(fn: Callable[[ReplyDraft], Awaitable[ReplyDraft]])
 ```
 
-Core applies the returned `media` and `tool_calls`. Plugins call `ai_api.services.bug_reports.record_auto_report` themselves through `asyncio.to_thread`.
+`media` holds `JobMediaItem` dicts (`{"index", "caption", "mimetype", "url"}`, defined in `ai_api.reply_media`), the same entries core stores in job metadata for the clients to fetch. It is not a list of `ReplyImage` objects. Core applies the returned `media` and `tool_calls` and re-derives the saved history lines from the final list, so history matches what was sent. Each post-processor is wrapped in its own `try/except`: a plugin that raises is logged with `exc_info` and skipped, and the reply continues with the previous draft. Plugins call `ai_api.services.bug_reports.record_auto_report` themselves through `asyncio.to_thread`.
 
 ### Group 8: Worker, broadcasts, scheduled sends, data lifecycle
 
@@ -196,7 +196,7 @@ Root `CLAUDE.md` / `AGENTS.md` get one line: "If `bots/` exists, also read `bots
 ### Docker
 
 - **Compose**: `api` and `worker` get `build: {context: ., dockerfile: packages/ai-api/Dockerfile, args: {BOT: ${BOT:-}, INSTALL_DOCLING: …}}`.
-- **Allowlist** `packages/ai-api/Dockerfile.dockerignore`: `packages/ai-api/{pyproject.toml,uv.lock,README.md,src}`, `bots/*/{pyproject.toml,uv.lock,src}`.
+- **Allowlist** `packages/ai-api/Dockerfile.dockerignore`: `packages/ai-api/{pyproject.toml,uv.lock,README.md,src}`, `bots/*/{pyproject.toml,uv.lock,README.md,LICENSE*,src}`. The bot's `README.md`/`LICENSE*` are there because `uv sync`'s uv_build reads the files named by the bot pyproject's `readme`/`license`; without them the image build fails.
 - **Builder**:
   1. copy `packages/ai-api` → `/app/packages/ai-api`;
   2. when `BOT` is set, copy `bots/$BOT` through `RUN --mount=type=bind` (a context without `bots/` still builds);
