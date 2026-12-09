@@ -1,6 +1,6 @@
 # Envios programados (`/admin/scheduled-sends`, FleetView-driven)
 
-Loaded when working in `scheduled_sends/`. Also relevant to `routes/scheduled_sends.py`, `streams/scheduled_send_scheduler.py`, the per-send parts of `streams/broadcast_consumer.py` and `routes/broadcasts.py`, `/broadcast <number>` in `commands.py` and the `settings` tool's `scheduled_send_number`. Ported from castanha-bot PR #46 without regions or the weekly recap. Not the chat-created scheduled tasks (`services/CLAUDE.md`, `docs/scheduled-tasks.md`).
+Loaded when working in `scheduled_sends/`. Also relevant to `routes/scheduled_sends.py`, `streams/scheduled_send_scheduler.py`, the per-send parts of `streams/broadcast_consumer.py` and `routes/broadcasts.py`, `/broadcast <number>` in `commands.py` and the `settings` tool's `scheduled_send_number`. Adapted from the castanha bot's scheduled sends without regions or the weekly recap. Not the chat-created scheduled tasks (`services/CLAUDE.md`, `docs/scheduled-tasks.md`).
 
 ## `BOT` plugin hooks in this folder
 

@@ -5,7 +5,7 @@ description: Checks whether this branch's changes to the dashboard contract (adm
 
 # FleetView contract check
 
-FleetView's Zod schemas mirror this repo's admin API strictly. A renamed or removed field, route or setting attribute (`hot` / `secret` / `choices`), or a new value in a closed enum (setting `type`, KB status, QR `status`, `conversation_type`, broadcast enums), breaks the dashboard for every bot. A new field is safe. Only fleetview knows its current schemas, so the verdict comes from an agent there.
+FleetView's Zod schemas mirror this repo's admin API strictly. A renamed or removed field, route or setting attribute (`hot` / `secret` / `choices`), or a new value in a closed enum (setting `type`, KB status, QR `status`, `conversation_type`, broadcast enums), breaks the dashboard for every deployed bot. A new field is safe. Only fleetview knows its current schemas, so the verdict comes from an agent there.
 
 ## 1. Find the changed contract files
 

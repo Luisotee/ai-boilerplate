@@ -160,7 +160,7 @@ Each lane works in this order:
 
 ## Scheduling into a group from a private chat (Devflow 6b058203)
 
-Same design in curupira-bot, castanha-bot and here.
+Same design in the downstream bots repo's plugins and here.
 
 - **Tool**: `manage_scheduled_tasks(..., group_name=None)`. In a private chat on WhatsApp (Baileys) or Telegram (not the Cloud API, not app surfaces; NOT gated on `SHARED_GROUP_TOOLS_ENABLED`, since nothing reads a group transcript), `group_name` schedules into, updates or cancels in, a group the user shares with the bot. In a group, a `group_name` naming that same group is ignored; naming another group is refused ("ask me in a private chat").
 - **Matching**: `services/shared_groups.resolve_shared_groups` + `match_shared_group(strict=True)` (exact or one unambiguous substring, never fuzzy); none or ambiguous lists the shared groups and saves nothing.

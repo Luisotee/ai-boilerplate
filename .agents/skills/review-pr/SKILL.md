@@ -58,7 +58,7 @@ gh pr view <NUMBER> --json comments
 - No secrets, tokens, or raw message contents leaked in logs (`include_content=False` for Logfire).
 
 ### 3. Avoid Known False Positives
-- **Multibyte test strings**: Accented characters such as `'é'.repeat(...)` or `'ção'` in TypeScript tests (`api-key.test.ts`, `message-split.test.ts`, etc.) are intentional multibyte UTF-8 fixtures testing byte-length vs character-length boundaries—do **not** flag them as Portuguese leakage from `curupira-bot` or `castanha-bot` without reading the surrounding test context.
+- **Multibyte test strings**: Accented characters such as `'é'.repeat(...)` or `'ção'` in TypeScript tests (`api-key.test.ts`, `message-split.test.ts`, etc.) are intentional multibyte UTF-8 fixtures testing byte-length vs character-length boundaries—do **not** flag them as Portuguese leakage from a downstream bot plugin without reading the surrounding test context.
 
 ## Step 3: Output Format
 

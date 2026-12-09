@@ -69,7 +69,7 @@ Deep detail lives in `AGENTS.md` (symlinked to `CLAUDE.md`) next to the code. **
 ## Tooling & Commands
 
 - **Monorepo**: pnpm workspaces (`pnpm-workspace.yaml`) | **TS**: ES2022, NodeNext, strict | **Python**: >=3.11 (`uv`)
-- **Formatting & Linting**: Prettier + ESLint flat config (TS) and Ruff (Python). Husky pre-commit hook runs `pnpm format` automatically; `.agents/hooks.json` auto-formats after file edits. Porting a change to the forks: the `port-to-forks` skill.
+- **Formatting & Linting**: Prettier + ESLint flat config (TS) and Ruff (Python). Husky pre-commit hook runs `pnpm format` automatically; `.agents/hooks.json` auto-formats after file edits.
 - **Testing**: Vitest 4 (TS) + pytest 9 / pytest-asyncio (Python) — `pnpm test` runs all.
 
 ```bash
@@ -162,8 +162,7 @@ Work is tracked in **Devflow**, project **`CHATBOTS`** (org Terra Krya), via the
 - **Sibling repos under `/home/ubuntu/projects/`** (each has its own authoritative `CLAUDE.md`/`AGENTS.md`):
   - **Run or resume a peer agent in that repo (`agy -p` / `claude -p`)** instead of editing its files from here, so its own `AGENTS.md`/`CLAUDE.md`, skills and hooks apply and the user can resume it (`agy -c` / `claude -c`): `cd /home/ubuntu/projects/<repo> && agy -c -p "<prompt>" --dangerously-skip-permissions`, or `claude -c -p "<prompt>" --dangerously-skip-permissions`. Omit `-c` for a new chat (`agy -p "<prompt>" --dangerously-skip-permissions` / `claude -p "<prompt>" --dangerously-skip-permissions`), e.g. when an interactive TUI holds the lock on the latest conversation. **Always keep `--dangerously-skip-permissions`**, because headless `-p` mode needs it to auto-approve tools. In `agy`, `send_message` by conversation ID queues into an open TUI's inbox until the next user prompt there.
   - **The sibling repos**:
-    - **curupira-bot**: fire-alert fork (`fire_poller/`, municipality subscriptions).
-    - **castanha-bot**: Brazil-nut supply-chain fork (`cadeia` tools, weekly recap, no Telegram client).
+    - **downstream bots repo** (private): mirrors this repo; each bot is a plugin under `bots/<name>/` (`docs/plugins.md`). Shared changes land here first and reach it with `git merge upstream/main`; it never edits files outside `bots/`.
     - **fleetview**: Next.js 16 control-plane dashboard for the bot fleet. Calls `/admin/*`, `/health`, and `/knowledge-base/*` server-side. **Its Zod schemas in `lib/bot-api/schemas.ts` strictly mirror `routes/admin.py`, `schemas.py`, and `runtime_config.py` `REGISTRY`**. Renaming/removing fields or adding values to closed enums (`type`, `source`, `conversation_type`, `role`, QR `status`, KB `status`, broadcast enums) breaks the dashboard. A new field is safe.
       - **Contract check**: the contract files are `packages/ai-api/src/ai_api/routes/{admin,broadcasts,bug_reports,health,knowledge_base}.py`, `schemas.py` and the `runtime_config.py` `REGISTRY`. After changing any of them, use the `fleetview-check` skill: it asks a fresh read-only fleetview session for the verdict (Safe, Breaking or Needs a FleetView update) instead of reading its schemas from here.
 
