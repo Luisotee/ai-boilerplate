@@ -5,6 +5,7 @@ import wikipediaapi
 from pydantic_ai import RunContext
 from simpleeval import simple_eval
 
+from ...config import settings
 from ...locale import t
 from ...logger import logger
 from ..core import AgentDeps, agent
@@ -222,7 +223,11 @@ async def wikipedia_lookup(ctx: RunContext[AgentDeps], topic: str) -> str:
         # Run sync wikipedia-api in executor
         def _lookup():
             wiki = wikipediaapi.Wikipedia(
-                user_agent="WhatsAppBot/1.0 (contact@example.com)",
+                # Wikimedia rate-limits by User-Agent: a placeholder shared by every
+                # deployment ("contact@example.com") gets 429s, so name this bot.
+                user_agent=(
+                    f"{settings.service_name}-bot/1.0 (+https://github.com/Luisotee/ai-boilerplate)"
+                ),
                 language="en",
             )
             page = wiki.page(topic)
