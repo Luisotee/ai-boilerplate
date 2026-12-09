@@ -24,6 +24,7 @@ import asyncio
 import hashlib
 import re
 from dataclasses import dataclass
+from typing import TypedDict
 
 from redis.asyncio import Redis
 
@@ -78,17 +79,54 @@ class ImageDirective:
     replacement: str = ""
 
 
+class JobMediaItem(TypedDict):
+    """One image a reply sends, as stored in job metadata.
+
+    Core reads it back into ``queue.schemas.JobMedia`` and each client fetches
+    its bytes from ``GET /chat/job/{job_id}/media/{index}``. Reply
+    post-processors receive (and may filter/reorder) these entries; they are
+    not ``ReplyImage`` objects.
+    """
+
+    index: int
+    caption: str
+    mimetype: str
+    url: str
+
+
 @dataclass(frozen=True)
 class ReplyMedia:
     """Result of `collect_reply_media`."""
 
     #: Reply text with the delivered directives removed (still Markdown).
     text: str
-    #: Job-metadata entries: {"index", "caption", "mimetype", "url"}.
-    media: list[dict]
+    #: Job-metadata entries, in send order.
+    media: list[JobMediaItem]
     #: Lines to append to the saved/embedded history copy of the reply: one
-    #: `![caption](url)` per image sent.
+    #: `![caption](url)` per image sent. Recomputed from ``media`` with
+    #: `history_lines_for` when a post-processor changed it.
     history_lines: list[str]
+
+
+def history_lines_for(media: list[JobMediaItem]) -> list[str]:
+    """History lines for the images a reply actually sends.
+
+    The directive form when there is a URL, otherwise a localized "image sent"
+    note (a tool-generated image, which has no URL). Used both when media is
+    collected and again after a reply post-processor may have changed it, so
+    saved history matches what went out.
+    """
+    lines: list[str] = []
+    for item in media:
+        caption = item["caption"]
+        url = item["url"]
+        if url:
+            lines.append(f"![{caption.replace(']', '')}]({url})")
+        elif caption:
+            lines.append(t("reply_media.image_sent_caption", caption=caption))
+        else:
+            lines.append(t("reply_media.image_sent"))
+    return lines
 
 
 def _own_image(image: ReplyImage) -> FetchedImage:
@@ -230,8 +268,7 @@ async def collect_reply_media(
         return_exceptions=True,
     )
 
-    media: list[dict] = []
-    history_lines: list[str] = []
+    media: list[JobMediaItem] = []
     delivered: set[str] = set()
     for image, result in zip(wanted, results, strict=True):
         if len(media) >= MAX_JOB_MEDIA:
@@ -260,19 +297,8 @@ async def collect_reply_media(
             }
         )
         delivered.add(image.url)
-        # The directive itself, so the model's history shows the form that works;
-        # a tool-generated image has no URL, so it is labelled as already sent.
-        history_lines.append(
-            f"![{image.caption.replace(']', '')}]({image.url})"
-            if image.url
-            else (
-                t("reply_media.image_sent_caption", caption=image.caption)
-                if image.caption
-                else t("reply_media.image_sent")
-            )
-        )
 
     spans = [(d.start, d.end, d.replacement) for d in directives if d.image.url in delivered]
     new_text = _remove_spans(text, spans) if spans else text
     logger.info(f"[Job {job_id}] Reply images: {len(media)} of {len(wanted)} ready")
-    return ReplyMedia(text=new_text, media=media, history_lines=history_lines)
+    return ReplyMedia(text=new_text, media=media, history_lines=history_lines_for(media))

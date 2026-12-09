@@ -14,7 +14,8 @@ ARG INSTALL_DOCLING=false
 ARG BOT=
 
 # Build context is the repo root (see docker-compose.yml). The allowlist in
-# Dockerfile.dockerignore keeps only the core and the selected bot's src/lock.
+# Dockerfile.dockerignore keeps only the core and the selected bot's
+# pyproject/lock/README/license/src.
 WORKDIR /app
 RUN mkdir -p /app/packages/ai-api /app/bots
 COPY packages/ai-api/pyproject.toml packages/ai-api/uv.lock packages/ai-api/README.md /app/packages/ai-api/

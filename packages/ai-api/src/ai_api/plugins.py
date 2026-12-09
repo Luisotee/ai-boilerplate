@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from .agent.core import AgentDeps
     from .agent.prompt import PromptSection
     from .database import User
-    from .reply_media import ReplyImage
+    from .reply_media import JobMediaItem
     from .runtime_config import SettingSpec
     from .schemas import ChatRequest
 
@@ -97,7 +97,10 @@ class ReplyDraft:
     """One finished reply, handed through reply post-processors before delivery."""
 
     text: str
-    media: list[ReplyImage]
+    #: Job-metadata image entries, in send order (not ``ReplyImage`` objects):
+    #: a post-processor may filter or reorder them. Core re-derives the saved
+    #: history lines from whatever it returns.
+    media: list[JobMediaItem]
     #: The run's tool trace to save; None means "do not save a trace".
     tool_calls: list | None
     deps: AgentDeps
@@ -242,14 +245,30 @@ class Registry:
         add_plugin_specs(specs, source)
 
     def defaults(self, **values: Any) -> None:
-        """Set a core setting only when env didn't (not in ``model_fields_set``).
+        """Set a core setting unless env set it to a non-default value.
 
-        Then re-run the core ``model_validator(mode="after")`` checks against the
-        mutated values by validating a fresh copy; a bad combination raises here.
+        ``setup.sh --update`` copies ``.env.example`` verbatim, so a fresh
+        deployment gets the core defaults as real env values (``BOT_TIMEZONE=``,
+        ``OPENAI_API_MODEL_ID=ai-agent``, ``BROADCAST_TIMEZONE=UTC``). Treating
+        those as "set" would mask the plugin default. A key therefore keeps the
+        plugin value when env left it unset *or* its value equals the core
+        default; a deliberate non-default env value still wins. Then re-run the
+        core ``model_validator(mode="after")`` checks against the mutated values
+        by validating a fresh copy; a bad combination raises here.
         """
+        from pydantic_core import PydanticUndefined
+
         from .config import Settings, settings
 
-        changed = {k: v for k, v in values.items() if k not in settings.model_fields_set}
+        def env_overrides(key: str) -> bool:
+            if key not in settings.model_fields_set:
+                return False
+            core_default = Settings.model_fields[key].default
+            if core_default is PydanticUndefined:
+                return True
+            return getattr(settings, key) != core_default
+
+        changed = {k: v for k, v in values.items() if not env_overrides(k)}
         if not changed:
             return
         for key, value in changed.items():

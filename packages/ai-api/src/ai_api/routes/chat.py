@@ -996,7 +996,12 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
                 history_text=run_history_text,
             )
             for postprocess in reply_postprocessors():
-                draft = await postprocess(draft)
+                try:
+                    draft = await postprocess(draft)
+                except Exception:
+                    # A failing plugin must never lose the reply: log it and keep
+                    # the draft from before it ran.
+                    logger.error("Reply post-processor failed", exc_info=True)
             ai_response = draft.text
             saved_tool_calls = draft.tool_calls
 
