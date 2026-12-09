@@ -5,9 +5,20 @@ import wikipediaapi
 from pydantic_ai import RunContext
 from simpleeval import simple_eval
 
+from ...config import settings
 from ...locale import t
 from ...logger import logger
 from ..core import AgentDeps, agent
+
+# Wikimedia throttles generic placeholder user agents (HTTP 429, which wikipediaapi then
+# fails to parse), so identify the bot and point to the project, per their API etiquette.
+_REPO_URL = "https://github.com/Luisotee/ai-boilerplate"
+
+
+def _wikipedia_user_agent() -> str:
+    name = "".join(c for c in settings.bot_name if c.isalnum()) or "Bot"
+    return f"{name}/1.0 (+{_REPO_URL})"
+
 
 # Unit registry for conversions (created once at module load)
 ureg = pint.UnitRegistry()
@@ -222,7 +233,7 @@ async def wikipedia_lookup(ctx: RunContext[AgentDeps], topic: str) -> str:
         # Run sync wikipedia-api in executor
         def _lookup():
             wiki = wikipediaapi.Wikipedia(
-                user_agent="WhatsAppBot/1.0 (contact@example.com)",
+                user_agent=_wikipedia_user_agent(),
                 language="en",
             )
             page = wiki.page(topic)
