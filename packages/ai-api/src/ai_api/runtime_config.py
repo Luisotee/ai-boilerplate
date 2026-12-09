@@ -21,8 +21,11 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
+
+from pydantic_settings import BaseSettings
 
 from .config import settings
 from .logger import logger
@@ -48,7 +51,10 @@ class SettingSpec:
 # NOTE: only settings whose consumption site actually reads through
 # ``runtime_config.get()`` may be marked ``hot=True`` — otherwise the dashboard
 # would advertise an override that silently never applies.
-REGISTRY: tuple[SettingSpec, ...] = (
+#
+# A mutable list so a plugin (ai_api.plugins) can append its own specs in place;
+# code that imported ``REGISTRY`` keeps seeing additions.
+REGISTRY: list[SettingSpec] = [
     # --- Hot: access control ---
     SettingSpec(
         "whitelist_phones",
@@ -500,9 +506,37 @@ REGISTRY: tuple[SettingSpec, ...] = (
         "runtime",
         "Logfire environment label (applied at startup).",
     ),
-)
+]
 
 REGISTRY_BY_KEY: dict[str, SettingSpec] = {spec.key: spec for spec in REGISTRY}
+
+#: Plugin setting sources, keyed by setting name: where a plugin key's env/default
+#: value lives (a ``BaseSettings`` subclass, not the core ``Settings``). Only
+#: plugin-registered keys appear here; the core keys fall back to ``settings``.
+PLUGIN_SOURCES: dict[str, BaseSettings] = {}
+
+
+def add_plugin_specs(specs: Iterable[SettingSpec], source: BaseSettings) -> None:
+    """Append plugin settings to the live registry (raises on a duplicate key).
+
+    The values default from ``source`` (a ``BaseSettings``) at :func:`get` time
+    when no DB override exists, because they are not fields of the core
+    ``Settings``. A key that already exists is a plugin bug, not a silent shadow.
+    """
+    for spec in specs:
+        if spec.key in REGISTRY_BY_KEY:
+            raise ValueError(f"plugin setting '{spec.key}' clashes with an existing setting")
+        REGISTRY.append(spec)
+        REGISTRY_BY_KEY[spec.key] = spec
+        PLUGIN_SOURCES[spec.key] = source
+
+
+def _source_value(key: str) -> Any:
+    """The env/default value for ``key``: a plugin's source, else core settings."""
+    source = PLUGIN_SOURCES.get(key)
+    if source is not None:
+        return getattr(source, key)
+    return getattr(settings, key)
 
 
 def coerce_value(spec: SettingSpec, value: Any) -> Any:
@@ -588,12 +622,12 @@ class _RuntimeConfig:
         """Return the effective value for ``key`` (override if hot+present, else env)."""
         spec = REGISTRY_BY_KEY.get(key)
         if spec is None or not spec.hot:
-            return getattr(settings, key)
+            return _source_value(key)
         self._ensure_fresh()
         # Snapshot the dict once: _refresh_locked rebinds self._overrides
         # atomically, so a concurrent refresh must not be observed mid-read.
         overrides = self._overrides
-        return overrides[key] if key in overrides else getattr(settings, key)
+        return overrides[key] if key in overrides else _source_value(key)
 
     def current_overrides(self) -> dict[str, Any]:
         """Return a copy of the currently cached (hot) overrides."""

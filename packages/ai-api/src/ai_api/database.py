@@ -707,6 +707,12 @@ def init_db():
     """Initialize database tables"""
     logger.info("Initializing database...")
 
+    # Load the bot plugin first, so its models are on Base.metadata before
+    # create_all() and its settings/keys exist. No-op when BOT is empty.
+    from .plugins import load_plugin
+
+    load_plugin()
+
     # Enable pgvector extension (required for VECTOR column type)
     with engine.connect() as conn:
         conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))

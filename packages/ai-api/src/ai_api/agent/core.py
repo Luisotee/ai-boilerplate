@@ -2,6 +2,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 import httpx
 from pydantic_ai import Agent, RunContext, ToolDefinition
@@ -19,7 +20,7 @@ from ..services.shared_groups import shared_group_tools_available
 from ..surfaces import renders_markdown, surface_of
 from ..whatsapp import WhatsAppClient
 from .model_chain import build_model
-from .prompt import DEFAULT_SYSTEM_PROMPT, load_resolved_prompt  # noqa: F401 (re-export)
+from .prompt import default_system_prompt, load_resolved_prompt  # noqa: F401 (re-export)
 
 
 @dataclass
@@ -53,6 +54,9 @@ class AgentDeps:
     #: True for a scheduled task's agent run (streams/scheduled_runner.py): no
     #: user is waiting, so only read-only tools are offered (SCHEDULED_RUN_TOOLS).
     scheduled_run: bool = False
+    #: True for a scheduled-send/broadcast agent run (scheduled_sends/agent_run.py):
+    #: only SCHEDULED_SEND_RUN_TOOLS are offered, a different read-only subset.
+    scheduled_send_run: bool = False
     #: Id of the saved user message being answered (conversation_messages.id):
     #: its sender_jid / sender_name record who asked for a scheduled task.
     user_message_id: str | None = None
@@ -71,36 +75,64 @@ class AgentDeps:
     #: (tool_trace.extract_tool_trace) and saved with the reply as
     #: conversation_messages.tool_calls. None: no tools, or switched off.
     tool_trace: list[dict] | None = None
+    #: Free-form slot for a plugin's own run state (e.g. the curupira fire maps
+    #: attached to this turn). Core never reads it; a plugin keys its own entry.
+    ext: dict[str, Any] = field(default_factory=dict)
 
 
 #: The only tools a scheduled agent run may use: read-only ones. Nothing that
 #: sends (that would bypass the run's claim, Cloud-window and daily-cap checks),
 #: changes settings or memory, or creates more scheduled tasks (recursion).
-SCHEDULED_RUN_TOOLS = frozenset(
-    {
-        "search_conversation_history",
-        "get_chat_history",
-        "search_knowledge_base",
-        "web_search",
-        "fetch_website",
-        "calculate",
-        "get_weather",
-        "wikipedia_lookup",
-        "convert_units",
-    }
-)
+#: A mutable set so a plugin can add its own read-only tools at load time.
+SCHEDULED_RUN_TOOLS: set[str] = {
+    "search_conversation_history",
+    "get_chat_history",
+    "search_knowledge_base",
+    "web_search",
+    "fetch_website",
+    "calculate",
+    "get_weather",
+    "wikipedia_lookup",
+    "convert_units",
+}
+
+#: The tools a scheduled-send/broadcast agent run may use. Same rationale as
+#: SCHEDULED_RUN_TOOLS, kept separate because a send run may need a tool a task
+#: run does not (or vice versa). Mutable so a plugin adds its own.
+SCHEDULED_SEND_RUN_TOOLS: set[str] = set(SCHEDULED_RUN_TOOLS)
+
+#: Extra agent-wide ``prepare_tools`` filters a plugin registers (``reg.tool_filter``).
+#: Each takes ``(ctx, tool_defs)`` and returns the defs it allows. Run after the
+#: built-in scheduled-run filter, so they only narrow what is still visible.
+TOOL_FILTERS: list[
+    Callable[["RunContext[AgentDeps]", list[ToolDefinition]], Awaitable[list[ToolDefinition]]]
+] = []
+
+
+def add_tool_filter(
+    fn: Callable[["RunContext[AgentDeps]", list[ToolDefinition]], Awaitable[list[ToolDefinition]]],
+) -> None:
+    """Register a plugin prepare_tools filter (applied after the core filter)."""
+    TOOL_FILTERS.append(fn)
 
 
 async def scheduled_run_tools(
     ctx: RunContext["AgentDeps"], tool_defs: list[ToolDefinition]
 ) -> list[ToolDefinition]:
-    """Agent-wide ``prepare_tools``: in a scheduled run, keep only SCHEDULED_RUN_TOOLS.
+    """Agent-wide ``prepare_tools``: narrow tools for scheduled runs, then let plugins narrow.
 
-    Runs after each tool's own ``prepare`` hook; a tool filtered out here can't
-    be called either. Ordinary chat runs get every tool unchanged.
+    A scheduled-send run keeps only SCHEDULED_SEND_RUN_TOOLS, a scheduled task run
+    only SCHEDULED_RUN_TOOLS; ordinary chat runs get every tool. Runs after each
+    tool's own ``prepare`` hook; a tool filtered out here can't be called either.
+    Plugin filters (``TOOL_FILTERS``) run last and can only narrow further.
     """
-    if ctx.deps is not None and ctx.deps.scheduled_run:
-        return [td for td in tool_defs if td.name in SCHEDULED_RUN_TOOLS]
+    if ctx.deps is not None:
+        if ctx.deps.scheduled_send_run:
+            tool_defs = [td for td in tool_defs if td.name in SCHEDULED_SEND_RUN_TOOLS]
+        elif ctx.deps.scheduled_run:
+            tool_defs = [td for td in tool_defs if td.name in SCHEDULED_RUN_TOOLS]
+    for fn in TOOL_FILTERS:
+        tool_defs = await fn(ctx, tool_defs)
     return tool_defs
 
 
@@ -384,3 +416,23 @@ async def inject_core_memory(ctx: RunContext[AgentDeps]) -> str:
         f"\n\n== CORE MEMORY ({origin}"
         f"{len(mem.content)}/{max_length} chars) ==\n" + mem.content + "\n== END CORE MEMORY =="
     )
+
+
+def register_trailing_hooks() -> None:
+    """Move ``inject_core_memory`` back to the END of the instructions hooks.
+
+    A plugin loads after this module and registers its own instructions hooks
+    (``reg.instruction_hook``), which append after core memory. Core memory must
+    stay last so the per-chat part of the prompt stays a cacheable suffix, so the
+    loader calls this once after ``setup()``. Idempotent: re-running is a no-op.
+    """
+    hook = next((h for h in INSTRUCTION_HOOKS if h.func is inject_core_memory), None)
+    if hook is not None:
+        INSTRUCTION_HOOKS.remove(hook)
+        INSTRUCTION_HOOKS.append(hook)
+    # pydantic-ai keeps registered instructions in agent._instructions; reorder
+    # the same function there so the real request matches the view above.
+    instructions = getattr(agent, "_instructions", None)
+    if instructions is not None and inject_core_memory in instructions:
+        instructions.remove(inject_core_memory)
+        instructions.append(inject_core_memory)

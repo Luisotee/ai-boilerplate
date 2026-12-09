@@ -165,6 +165,10 @@ class CommandResponse(BaseModel):
 
     is_command: bool = Field(True, description="Always true for command responses")
     response: str = Field(..., description="Command result message")
+    contained_credentials: bool = Field(
+        False,
+        description="The response carries a one-time credential the client should mask",
+    )
 
 
 class LinkPhoneRequest(BaseModel):

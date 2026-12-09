@@ -79,6 +79,12 @@ async def main() -> int:
     # one that emits the token-usage and cost metrics.
     setup_instrumentation("ai-api-worker")
 
+    # Load the bot plugin (no-op when BOT is empty) before touching the DB or
+    # starting any consumer: it adds tools, settings and worker tasks.
+    from ..plugins import load_plugin, supervise, worker_startups, worker_tasks
+
+    load_plugin()
+
     await _init_db()
 
     redis = Redis(
@@ -100,6 +106,20 @@ async def main() -> int:
         # What this process loaded, for GET /admin/processes (never raises).
         asyncio.create_task(run_heartbeat(redis, "worker"), name="heartbeat"),
     }
+
+    # Plugin worker startup hooks run once, with the shared Redis client.
+    for startup in worker_startups():
+        await startup(redis)
+
+    # Plugin worker tasks: a critical one joins FIRST_COMPLETED (its crash stops
+    # the worker); a non-critical one is restarted with backoff and reported.
+    for name, factory, enabled, critical in worker_tasks():
+        if not enabled():
+            continue
+        if critical:
+            tasks.add(asyncio.create_task(factory(redis), name=name))
+        else:
+            tasks.add(asyncio.create_task(supervise(lambda f=factory: f(redis)), name=name))
     try:
         done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:

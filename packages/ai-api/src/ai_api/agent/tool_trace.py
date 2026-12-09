@@ -45,23 +45,21 @@ logger = logging.getLogger(__name__)
 # Tools whose result is kept: non-personal data and arithmetic. Keep it short:
 # every kept result is replayed to the model. Widen per tool, deliberately (a
 # fork adds its own price or catalogue tools here).
-RESULT_TOOLS = frozenset({"calculate", "convert_units", "get_weather"})
+RESULT_TOOLS: set[str] = {"calculate", "convert_units", "get_weather"}
 # Read-only lookups: safe to call again, and their arguments (a query, a group
 # name) come from this chat. Anything not listed counts as a write or send.
-READ_TOOLS = frozenset(
-    {
-        "search_knowledge_base",
-        "search_conversation_history",
-        "get_chat_history",
-        "get_group_context",
-        "web_search",
-        "fetch_website",
-        "wikipedia_lookup",
-    }
-)
+READ_TOOLS: set[str] = {
+    "search_knowledge_base",
+    "search_conversation_history",
+    "get_chat_history",
+    "get_group_context",
+    "web_search",
+    "fetch_website",
+    "wikipedia_lookup",
+}
 # The writes among RESULT_TOOLS whose (small) result is never omitted. None today:
 # a fork with a write tool returning a short confirmation lists it here.
-WRITE_RESULT_TOOLS: frozenset[str] = frozenset()
+WRITE_RESULT_TOOLS: set[str] = set()
 RESULT_NOT_KEPT = "(result not kept in the history; call the tool again if you need it)"
 CALL_MADE = (
     "(called in this reply; the result was not kept in the history, see the reply. "

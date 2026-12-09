@@ -6,6 +6,7 @@ Commands are intercepted before reaching the AI agent.
 """
 
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from .database import (
 )
 from .kb_models import KnowledgeBaseDocument
 from .logger import logger
+from .plugins import CommandCall, CommandResult
 from .services.bug_reports import scrub_user_reports
 from .services.scheduled_tasks import cancel_chat_tasks
 
@@ -37,15 +39,6 @@ LANGUAGE_NAMES = {
     "fr": "French",
     "de": "German",
 }
-
-
-@dataclass
-class CommandResult:
-    """Result of command execution."""
-
-    is_command: bool
-    response_text: str | None = None
-    save_to_history: bool = False  # Commands should NOT be saved to history
 
 
 def strip_leading_mentions(message: str) -> str:
@@ -501,103 +494,194 @@ def _handle_memories_command(db: Session, user_id: str, parts: list[str]) -> str
     return f"Your core memories:\n\n{mem.content}"
 
 
-# Commands that require group admin privileges
+# Commands that require group admin privileges (kept for callers/imports that
+# still name it; the live rule is each command's ``admin_only`` flag).
 # (/broadcast is not here: reading it is open, its handler gates on/off.)
 ADMIN_ONLY_COMMANDS = {"/clean", "/tts", "/stt", "/settings", "/memories"}
 
 
-def parse_and_execute(
+# ---------------------------------------------------------------------------
+# Async command registry
+# ---------------------------------------------------------------------------
+
+CommandHandler = Callable[[CommandCall], Awaitable[CommandResult]]
+
+
+@dataclass
+class _RegisteredCommand:
+    name: str
+    handler: CommandHandler
+    admin_only: bool
+    help_key: str | None
+
+
+_COMMANDS: dict[str, _RegisteredCommand] = {}
+_ALIASES: dict[str, str] = {}
+
+
+def _norm(name: str) -> str:
+    return name.strip().lower()
+
+
+def register_command(
+    name: str,
+    handler: CommandHandler,
+    *,
+    admin_only: bool = False,
+    help_key: str | None = None,
+) -> None:
+    """Register a slash command (names may have two words; the longest prefix wins)."""
+    key = _norm(name)
+    if not key.startswith("/"):
+        raise ValueError(f"command '{name}' must start with '/'")
+    if key in _COMMANDS:
+        raise ValueError(f"command '{key}' is already registered")
+    _COMMANDS[key] = _RegisteredCommand(key, handler, admin_only, help_key)
+
+
+def register_alias(alias: str, target: str) -> None:
+    """Map an alias prefix onto another command (e.g. ``/avisos`` -> ``/broadcast``)."""
+    key = _norm(alias)
+    if not key.startswith("/"):
+        raise ValueError(f"alias '{alias}' must start with '/'")
+    if key in _COMMANDS:
+        raise ValueError(f"alias '{key}' clashes with a registered command")
+    _ALIASES[key] = _norm(target)
+
+
+def _resolve_alias(message: str) -> str:
+    """Rewrite a leading alias to its target (longest alias prefix first)."""
+    for alias in sorted(_ALIASES, key=len, reverse=True):
+        if message == alias or message.startswith(alias + " "):
+            return _ALIASES[alias] + message[len(alias) :]
+    return message
+
+
+def _match_command(message: str) -> tuple[_RegisteredCommand, list[str]] | None:
+    for name in sorted(_COMMANDS, key=len, reverse=True):
+        if message == name or message.startswith(name + " "):
+            rest = message[len(name) :].split()
+            return _COMMANDS[name], rest
+    return None
+
+
+# -- core command handlers ---------------------------------------------------
+
+
+async def _cmd_help(call: CommandCall) -> CommandResult:
+    return CommandResult(_get_help_text())
+
+
+async def _cmd_settings(call: CommandCall) -> CommandResult:
+    prefs = get_or_create_preferences(call.db, call.user_id)
+    return CommandResult(settings_view(call.db, call.user_id, prefs))
+
+
+async def _cmd_tts(call: CommandCall) -> CommandResult:
+    prefs = get_or_create_preferences(call.db, call.user_id)
+    return CommandResult(_handle_tts_command(call.db, prefs, ["/tts", *call.args.split()]))
+
+
+async def _cmd_stt(call: CommandCall) -> CommandResult:
+    prefs = get_or_create_preferences(call.db, call.user_id)
+    return CommandResult(_handle_stt_command(call.db, prefs, ["/stt", *call.args.split()]))
+
+
+async def _cmd_clean(call: CommandCall) -> CommandResult:
+    level = call.args.split()[0].lower() if call.args.split() else "messages"
+    return CommandResult(
+        handle_clean_command(call.db, call.user_id, call.whatsapp_jid, level=level)
+    )
+
+
+async def _cmd_memories(call: CommandCall) -> CommandResult:
+    return CommandResult(
+        _handle_memories_command(call.db, call.user_id, ["/memories", *call.args.split()])
+    )
+
+
+async def _cmd_broadcast(call: CommandCall) -> CommandResult:
+    return CommandResult(
+        _handle_broadcast_command(
+            call.db,
+            call.user_id,
+            ["/broadcast", *call.args.split()],
+            is_group=call.conversation_type == "group",
+            is_group_admin=call.is_group_admin,
+        )
+    )
+
+
+register_command("/help", _cmd_help, help_key="help")
+register_command("/settings", _cmd_settings, admin_only=True, help_key="settings")
+register_command("/tts", _cmd_tts, admin_only=True, help_key="tts")
+register_command("/stt", _cmd_stt, admin_only=True, help_key="stt")
+register_command("/clean", _cmd_clean, admin_only=True, help_key="clean")
+register_command("/memories", _cmd_memories, admin_only=True, help_key="memories")
+register_command("/broadcast", _cmd_broadcast, help_key="broadcast")
+register_alias("/memories desfazer", "/memories undo")
+
+
+def self_check() -> list[str]:
+    """Problems with the registered commands and aliases (empty = ok)."""
+    problems: list[str] = []
+    for alias, target in _ALIASES.items():
+        head = target.split()[0]
+        if head not in _COMMANDS:
+            problems.append(f"alias '{alias}' targets unknown command '{head}'")
+    return problems
+
+
+async def parse_and_execute(
     db: Session,
     user_id: str,
     whatsapp_jid: str,
     message: str,
     conversation_type: str = "private",
     is_group_admin: bool | None = None,
-) -> CommandResult:
-    """
-    Parse and execute a command message.
+    *,
+    redis=None,
+    sender_jid: str | None = None,
+    sender_name: str | None = None,
+) -> CommandResult | None:
+    """Parse and run a command message; ``None`` means it is not a command.
 
-    Args:
-        db: Database session
-        user_id: User UUID string
-        whatsapp_jid: WhatsApp JID for the conversation
-        message: Raw message text (may include leading @mentions in groups)
-        conversation_type: 'private' or 'group'
-        is_group_admin: Whether the sender is a group admin (None if unknown/private;
-            in groups only an explicit True unlocks admin-only commands)
-
-    Returns:
-        CommandResult with response text
+    Strips leading @mentions and a ``/cmd@BotName`` suffix, resolves aliases,
+    picks the longest registered command prefix, enforces the fail-closed group
+    admin rule, then awaits the handler.
     """
-    # Strip leading mentions and a "/cmd@BotName" suffix for command parsing
-    # (handles "@BotName /settings" and Telegram's "/settings@BotName").
     cleaned_message = normalize_command(message)
 
     if not cleaned_message.startswith("/"):
-        return CommandResult(is_command=False)
+        return None
 
-    # Parse command parts from cleaned message
-    parts = cleaned_message.split()
-    command = parts[0].lower()
+    cleaned_message = _resolve_alias(cleaned_message)
+    command = cleaned_message.split()[0].lower()
 
     logger.info(f"Processing command '{command}' for user {user_id}")
+
+    matched = _match_command(cleaned_message)
+    if matched is None:
+        return CommandResult(f"Unknown command '{command}'. Use /help to see available commands.")
+
+    registered, args = matched
 
     # In groups, restrict admin-only commands to group admins. FAIL CLOSED: anything
     # but an explicit True is refused. The old `is False` check let a client that
     # omitted the field (Telegram never sent it; a failed Baileys groupMetadata
     # fetch leaves it unset) through, so any member could e.g. `/clean all` a group.
-    if (
-        conversation_type == "group"
-        and command in ADMIN_ONLY_COMMANDS
-        and is_group_admin is not True
-    ):
-        return CommandResult(
-            is_command=True,
-            response_text="Only group admins can use this command.",
-        )
+    if conversation_type == "group" and registered.admin_only and is_group_admin is not True:
+        return CommandResult("Only group admins can use this command.")
 
-    # Handle /help (no preferences needed, unrestricted)
-    if command == "/help":
-        return CommandResult(is_command=True, response_text=_get_help_text())
-
-    # Handle /memories
-    if command == "/memories":
-        response = _handle_memories_command(db, user_id, parts)
-        return CommandResult(is_command=True, response_text=response)
-
-    # Handle /clean [messages|data|all]
-    if command == "/clean":
-        clean_level = parts[1].lower() if len(parts) >= 2 else "messages"
-        response = handle_clean_command(db, user_id, whatsapp_jid, level=clean_level)
-        return CommandResult(is_command=True, response_text=response)
-
-    # Handle /broadcast [on|off] (the flag lives on the user row, not prefs)
-    if command == "/broadcast":
-        response = _handle_broadcast_command(
-            db,
-            user_id,
-            parts,
-            is_group=conversation_type == "group",
-            is_group_admin=is_group_admin,
-        )
-        return CommandResult(is_command=True, response_text=response)
-
-    # Get or create preferences for other commands
-    prefs = get_or_create_preferences(db, user_id)
-
-    if command == "/settings":
-        return CommandResult(is_command=True, response_text=settings_view(db, user_id, prefs))
-
-    elif command == "/tts":
-        response = _handle_tts_command(db, prefs, parts)
-        return CommandResult(is_command=True, response_text=response)
-
-    elif command == "/stt":
-        response = _handle_stt_command(db, prefs, parts)
-        return CommandResult(is_command=True, response_text=response)
-
-    else:
-        return CommandResult(
-            is_command=True,
-            response_text=f"Unknown command '{command}'. Use /help to see available commands.",
-        )
+    call = CommandCall(
+        db=db,
+        redis=redis,
+        user_id=user_id,
+        whatsapp_jid=whatsapp_jid,
+        args=" ".join(args),
+        conversation_type=conversation_type,
+        is_group_admin=is_group_admin,
+        sender_jid=sender_jid,
+        sender_name=sender_name,
+    )
+    return await registered.handler(call)

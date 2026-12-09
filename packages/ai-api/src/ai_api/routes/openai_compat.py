@@ -236,10 +236,10 @@ async def _command_reply(db: Session, user: User, text: str) -> str | None:
         return await link_command_reply(
             db, get_redis_client, user, user.whatsapp_jid, "private", parts
         )
-    result = parse_and_execute(
+    result = await parse_and_execute(
         db, str(user.id), user.whatsapp_jid, text, conversation_type="private"
     )
-    return result.response_text if result.is_command else None
+    return result.text if result is not None else None
 
 
 async def _poll_once(redis, job_id: str) -> tuple[str, str | None]:

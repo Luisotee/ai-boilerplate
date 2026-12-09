@@ -25,6 +25,10 @@ class EnqueueResponse(BaseModel):
     job_id: str = Field(..., description="Unique job identifier for tracking")
     status: Literal["queued"] = Field(default="queued", description="Initial job status")
     message: str = Field(default="Job queued successfully", description="Human-readable message")
+    contained_credentials: bool = Field(
+        default=False,
+        description="The message carries a one-time credential the client should mask",
+    )
 
 
 class DuplicateResponse(BaseModel):

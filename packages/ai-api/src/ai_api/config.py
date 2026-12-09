@@ -95,6 +95,11 @@ class Settings(BaseSettings):
     # prefixes Redis keys that must not clash when several bots share a Redis.
     service_name: str = "aiagent"
 
+    # Plugin selector: "" keeps this repo standalone (the shared core only). A
+    # name N loads the package `bot_N` (bots/N/src/bot_N in a checkout), whose
+    # plugin.py fills the hooks in ai_api.plugins. See docs/plugins.md.
+    bot: str = ""
+
     # Queue
     # TTL (seconds) of job metadata in Redis. Keeps its legacy ARQ_KEEP_RESULT
     # env name from the retired arq worker so existing overrides still apply.

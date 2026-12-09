@@ -161,7 +161,15 @@ def _base_blocks(db) -> list[Block]:
 
 
 #: Modules whose code changes what a hook writes (keep in step with agent/core.py's imports).
-_HOOK_HELPERS = (surfaces_module, shared_groups_module)
+#: A mutable list so a plugin can add its own hook-helper module at load time.
+_HOOK_HELPERS: list = [surfaces_module, shared_groups_module]
+
+
+def add_hook_helper(module) -> None:
+    """Register a plugin module whose code shapes what an instructions hook writes."""
+    if module not in _HOOK_HELPERS:
+        _HOOK_HELPERS.append(module)
+        prompt_code_hash.cache_clear()
 
 
 @lru_cache(maxsize=1)

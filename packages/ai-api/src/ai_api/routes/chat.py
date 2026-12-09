@@ -409,7 +409,7 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                 logger.info(f"Command executed for {chat_request.whatsapp_jid}: {link_command}")
                 return CommandResponse(is_command=True, response=response_text)
 
-            result = parse_and_execute(
+            result = await parse_and_execute(
                 db,
                 str(user.id),
                 chat_request.whatsapp_jid,
@@ -417,11 +417,15 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                 conversation_type=chat_request.conversation_type,
                 is_group_admin=chat_request.is_group_admin,
             )
-            if result.is_command:
+            if result is not None:
                 logger.info(
                     f"Command executed for {chat_request.whatsapp_jid}: {chat_request.message}"
                 )
-                return CommandResponse(is_command=True, response=result.response_text)
+                return CommandResponse(
+                    is_command=True,
+                    response=result.text,
+                    contained_credentials=result.contained_credentials,
+                )
     except Exception:
         # The command never ran to the end: let the platform's retry through.
         async with get_redis_client() as redis_client:
