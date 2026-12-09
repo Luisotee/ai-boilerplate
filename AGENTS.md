@@ -124,6 +124,7 @@ cd packages/ai-api && uv run pytest tests/mocked/test_model_chain_fallback.py -k
 ## Observability
 
 - **Sentry**: Opt-in via `SENTRY_DSN_NODE`. Each TS package's `src/instrument.ts` must be imported **first** in `main.ts` (before `config.ts`).
+- **Metrics**: `METRICS_ENABLED=true` serves Prometheus `/metrics` on the 3 clients (auth: the client's API key via `X-API-Key`/`Bearer`). The compose `monitoring` profile runs Grafana Alloy to scrape them and the AI API and remote-write to Grafana Cloud.
 - **Logfire**: Opt-in via `LOGFIRE_TOKEN` (AI API), configured in `instrument.py` `setup_instrumentation()`. Invariants: pass `token=settings.logfire_token` explicitly; call in BOTH `main.py` and `scripts/run_stream_worker.py`; never pass `instrument=` to `Agent(...)`; keep `include_content=False`. Details: `packages/ai-api/docs/logfire.md`.
 
 ## Database

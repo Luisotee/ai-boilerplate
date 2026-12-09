@@ -22,6 +22,7 @@ Docker state is unavailable; 64 usage error.
 """
 
 import argparse
+import base64
 import contextlib
 import errno
 import getpass
@@ -256,6 +257,42 @@ def missing_keys(template_text, env_text):
     """Template keys absent from .env, in template order."""
     env = parse_env(env_text)
     return [key for key in parse_env(template_text) if key not in env]
+
+
+def _fernet_key():
+    """What cryptography's Fernet.generate_key() returns: url-safe base64 of 32 bytes."""
+    return base64.urlsafe_b64encode(os.urandom(32)).decode()
+
+
+def _hex_key():
+    """32-byte hex token (64 random chars) for HMAC webhook secrets."""
+    return os.urandom(32).hex()
+
+
+# A plugin names the secrets `--update` should generate, one `NAME fernet|hex`
+# per line, so a missing value never quietly disables the feature it gates.
+_KEY_GENERATORS = {"fernet": _fernet_key, "hex": _hex_key}
+
+
+def plugin_dir(project_dir, env_text):
+    """bots/<BOT>/ of the selected plugin, or "" when BOT is empty or invalid."""
+    bot = (parse_env(env_text).get("BOT") or os.environ.get("BOT", "")).strip()
+    if not bot or not VALID_SERVICE_NAME.match(bot):
+        return ""
+    path = os.path.join(project_dir, "bots", bot)
+    return path if os.path.isdir(path) else ""
+
+
+def load_generators(path):
+    """{KEY: generator} from a plugin's generated-keys.txt."""
+    generators = {}
+    if not path or not os.path.isfile(path):
+        return generators
+    for line in _read(path).splitlines():
+        fields = line.split("#", 1)[0].split()
+        if len(fields) == 2 and fields[1] in _KEY_GENERATORS:
+            generators[fields[0]] = _KEY_GENERATORS[fields[1]]
+    return generators
 
 
 # ── Pure helpers ────────────────────────────────────────────────────────────
@@ -1193,9 +1230,15 @@ def cmd_update(args):
         print(f"No {args.template} found.")
         return EXIT_INCOMPLETE
     env_text, template_text = _read(args.env), _read(args.template)
+    env_name, template_name = os.path.relpath(args.env), os.path.relpath(args.template)
+    bot_dir = plugin_dir(args.project_dir, env_text)
+    if bot_dir:
+        plugin_example = os.path.join(bot_dir, "env.example")
+        if os.path.isfile(plugin_example):
+            template_text = template_text.rstrip("\n") + "\n\n" + _read(plugin_example)
+    generators = load_generators(os.path.join(bot_dir, "generated-keys.txt") if bot_dir else "")
     template = parse_env(template_text)
     missing = missing_keys(template_text, env_text)
-    env_name, template_name = os.path.relpath(args.env), os.path.relpath(args.template)
     if args.list:
         for key in missing:
             print(key)
@@ -1211,11 +1254,15 @@ def cmd_update(args):
         return EXIT_OK
 
     values = {}
+    for key in missing:
+        if not template[key] and key in generators:
+            values[key] = generators[key]()
+            print(f"  {key}: generated")
     if not args.yes:
         hints = template_hints(template_text)
         for key in missing:
-            if template[key]:
-                continue  # has a default: added as the template has it
+            if template[key] or key in values:
+                continue  # has a default or was generated: added as it comes
             if key in hints:
                 print(f"  {key}: {hints[key]}")
             value = _ask(f"  {key} (Enter to leave empty): ", key.endswith(_SECRET_SUFFIXES))

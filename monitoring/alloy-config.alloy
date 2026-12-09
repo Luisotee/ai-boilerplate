@@ -1,0 +1,54 @@
+// Grafana Alloy configuration for the bots stack.
+// Scrapes Prometheus metrics from every service and ships them to Grafana Cloud.
+// Every /metrics endpoint is keyed: Alloy sends each service's own API key as a
+// bearer token (the container's environment, which compose fills from .env).
+
+prometheus.scrape "ai_api" {
+  targets = [{
+    __address__ = "api:8000",
+  }]
+  metrics_path    = "/metrics"
+  bearer_token    = sys.env("AI_API_KEY")
+  scrape_interval = "30s"
+  forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+prometheus.scrape "whatsapp_client" {
+  targets = [{
+    __address__ = "whatsapp:3001",
+  }]
+  metrics_path    = "/metrics"
+  bearer_token    = sys.env("WHATSAPP_API_KEY")
+  scrape_interval = "30s"
+  forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+prometheus.scrape "whatsapp_cloud" {
+  targets = [{
+    __address__ = "whatsapp-cloud:3002",
+  }]
+  metrics_path    = "/metrics"
+  bearer_token    = coalesce(sys.env("WHATSAPP_CLOUD_API_KEY"), sys.env("WHATSAPP_API_KEY"))
+  scrape_interval = "30s"
+  forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+prometheus.scrape "telegram" {
+  targets = [{
+    __address__ = "telegram:3003",
+  }]
+  metrics_path    = "/metrics"
+  bearer_token    = coalesce(sys.env("TELEGRAM_API_KEY"), sys.env("WHATSAPP_API_KEY"))
+  scrape_interval = "30s"
+  forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+prometheus.remote_write "grafana_cloud" {
+  endpoint {
+    url = env("GRAFANA_PROM_URL")
+    basic_auth {
+      username = env("GRAFANA_PROM_USER")
+      password = env("GRAFANA_API_TOKEN")
+    }
+  }
+}

@@ -166,10 +166,11 @@ docker compose up -d                                    # core: postgres, redis,
 docker compose --profile dev up -d                      # + Adminer (DB GUI on :8080)
 docker compose --profile cloud up -d                    # + WhatsApp Cloud API (port 3002)
 docker compose --profile whisper up -d                  # + self-hosted Whisper (port 8771)
+docker compose --profile monitoring up -d               # + Grafana Alloy (metrics to Grafana Cloud)
 docker compose --profile dev --profile cloud up -d      # everything
 ```
 
-Profiles are opt-in: without `--profile`, Adminer, the Cloud API client, and the self-hosted Whisper server stay stopped. Infrastructure ports (`5432`, `6379`, `8080`, `8771`) bind to `127.0.0.1` only — the chat clients (`3001`, `3002`, `3003`) also default to `127.0.0.1` (only the AI API calls them, over the Docker network; a reverse proxy for the Cloud/Telegram webhooks on the same host still reaches them), and `.env.example` sets `AI_API_BIND=127.0.0.1` for new installs. **Upgrading:** an existing `.env` with an empty `WHATSAPP_API_BIND=`, `WHATSAPP_CLOUD_BIND=` or `TELEGRAM_BIND=` now means loopback; set `0.0.0.0` to publish one on every interface. The AI API keeps publishing on every interface while `AI_API_BIND` is empty. Containers also run with `no-new-privileges` and a process limit, and the three Node clients and Redis with a read-only root filesystem (`docs/docker.md`).
+Profiles are opt-in: without `--profile`, Adminer, the Cloud API client, the self-hosted Whisper server and Alloy stay stopped. Infrastructure ports (`5432`, `6379`, `8080`, `8771`) bind to `127.0.0.1` only — the chat clients (`3001`, `3002`, `3003`) also default to `127.0.0.1` (only the AI API calls them, over the Docker network; a reverse proxy for the Cloud/Telegram webhooks on the same host still reaches them), and `.env.example` sets `AI_API_BIND=127.0.0.1` for new installs. **Upgrading:** an existing `.env` with an empty `WHATSAPP_API_BIND=`, `WHATSAPP_CLOUD_BIND=` or `TELEGRAM_BIND=` now means loopback; set `0.0.0.0` to publish one on every interface. The AI API keeps publishing on every interface while `AI_API_BIND` is empty. Containers also run with `no-new-privileges` and a process limit, and the three Node clients and Redis with a read-only root filesystem (`docs/docker.md`).
 
 ### Several bots on one server
 

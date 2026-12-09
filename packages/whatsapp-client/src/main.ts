@@ -87,7 +87,13 @@ async function start() {
       }),
     },
     ajv: {
-      plugins: [ajvFilePlugin],
+      // Wrapped: fastify's Ajv typing wants a plugin that returns the Ajv instance.
+      plugins: [
+        (ajv: Parameters<typeof ajvFilePlugin>[0]) => {
+          ajvFilePlugin(ajv);
+          return ajv;
+        },
+      ],
     },
   }).withTypeProvider<ZodTypeProvider>();
 
