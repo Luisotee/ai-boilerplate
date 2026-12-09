@@ -5,6 +5,7 @@ from enum import Enum
 from pgvector.sqlalchemy import HALFVEC, Vector
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -26,6 +27,7 @@ from sqlalchemy.orm import relationship, sessionmaker
 
 from .config import settings
 from .logger import logger
+from .surfaces import is_app_jid
 
 
 class ConversationType(str, Enum):
@@ -589,6 +591,74 @@ class ApiKey(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     last_used_at = Column(DateTime, nullable=True)
     revoked_at = Column(DateTime, nullable=True)
+
+
+class BaileysSendLog(Base):
+    """One message sent from the Baileys number outside a broadcast (alert, summary, task).
+
+    Only read by the broadcast sender: ``broadcast_daily_limit`` is a budget for
+    the whole WhatsApp account, and those sends use it up too. They are never
+    delayed by it -- only a broadcast waits. Rows older than 48h are pruned by
+    the broadcast sender; the cap looks back 24h.
+    """
+
+    __tablename__ = "baileys_send_log"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    sent_at = Column(DateTime, nullable=False, index=True, default=datetime.utcnow)
+    source = Column(
+        String(32), nullable=False
+    )  # 'fire_alert' | 'weekly_summary' | 'platform_event' | 'scheduled_task'
+
+
+def log_baileys_sends(source: str, count: int = 1) -> None:
+    """Record ``count`` messages just sent from the Baileys number (own session).
+
+    Best effort: a failure is logged and swallowed, since the message is already
+    out and the only effect of a missing row is a slightly looser broadcast cap.
+    Synchronous -- call it through ``asyncio.to_thread`` from async code.
+    """
+    if count <= 0:
+        return
+    db = None
+    try:
+        db = SessionLocal()
+        now = datetime.utcnow()
+        db.add_all(BaileysSendLog(sent_at=now, source=source) for _ in range(count))
+        db.commit()
+    except Exception:
+        logger.warning("Failed to log %d Baileys %s send(s)", count, source, exc_info=True)
+        if db is not None:
+            db.rollback()
+    finally:
+        if db is not None:
+            db.close()
+
+
+def delivery_targets(user: User) -> list[tuple[str | None, str]]:
+    """Every (client_id, jid) pair this user can be reached on.
+
+    Used by server-initiated pushes, which have no inbound request and therefore
+    no `client_id` in scope. A user linked across both platforms gets the push
+    on both; the history row is still written only once (one `users` row means
+    one conversation history).
+
+    `client_id` is None for the WhatsApp target so it resolves through
+    `get_whatsapp_client_url`'s default (the Baileys client).
+    """
+    if is_app_jid(user.whatsapp_jid):
+        # A web-only / terminal-chat row (surfaces.py) has no chat client to push
+        # through; sending its JID to Baileys would fail on every cycle.
+        return []
+    targets: list[tuple[str | None, str]] = []
+    if not is_telegram_jid(user.whatsapp_jid):
+        targets.append((None, user.whatsapp_jid))
+    else:
+        # An unlinked Telegram user keeps its tg: JID in the primary column.
+        targets.append(("telegram", user.whatsapp_jid))
+    if user.telegram_jid and not is_telegram_jid(user.whatsapp_jid):
+        targets.append(("telegram", user.telegram_jid))
+    return targets
 
 
 class ScheduledTask(Base):

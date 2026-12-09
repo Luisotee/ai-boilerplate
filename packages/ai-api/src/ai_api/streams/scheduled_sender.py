@@ -38,7 +38,7 @@ from sqlalchemy import exists, func
 from sqlalchemy.orm import aliased
 
 from ..config import get_whatsapp_api_key, get_whatsapp_client_url, settings
-from ..database import ScheduledTask, SessionLocal, TaskRun, User
+from ..database import ScheduledTask, SessionLocal, TaskRun, User, log_baileys_sends
 from ..logger import logger
 from ..services.scheduled_tasks import utcnow
 from ..services.task_creator import creator_verdict
@@ -226,6 +226,9 @@ async def send_run(run_id: uuid.UUID) -> bool:
             return False
         try:
             await _deliver_to(send)
+            if send.platform == "baileys":
+                # Counts against the account-wide broadcast budget (see BaileysSendLog).
+                await asyncio.to_thread(log_baileys_sends, "scheduled_task")
         except Exception as e:
             kind, code = classify_outcome(e)
             logger.warning("Scheduled run %s: send failed (%s, %s)", run_id, kind, code)
