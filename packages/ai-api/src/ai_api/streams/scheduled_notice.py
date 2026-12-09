@@ -51,6 +51,7 @@ from ..database import (
     User,
     find_user,
     is_group_jid,
+    log_baileys_sends,
 )
 from ..locale import t
 from ..logger import logger
@@ -336,6 +337,9 @@ async def send_notice(notice: Notice) -> None:
                 api_key=get_whatsapp_api_key(notice.client_id),
             )
             await _deliver(client, platform, notice.address, notice.text)
+            if platform == "baileys":
+                # The notice is a real send; keep it in the account-wide budget.
+                await asyncio.to_thread(log_baileys_sends, "scheduled_notice")
     except Exception:
         logger.warning(
             "Scheduled-task notice to %s… was not delivered", notice.address[:8], exc_info=True

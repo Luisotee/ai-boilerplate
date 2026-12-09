@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from ..locale import t
+
 
 def strip_format_chars(text: str) -> str:
     """Drop Unicode format characters (zero-width space/joiner, BOM, bidi marks).
@@ -46,9 +48,9 @@ def find_disallowed_content(text: str) -> list[str]:
     cleaned = strip_format_chars(text)
     reasons = []
     if _URL_RE.search(cleaned):
-        reasons.append("link")
+        reasons.append(t("guardrail.link"))
     if _EMAIL_RE.search(cleaned):
-        reasons.append("e-mail")
+        reasons.append(t("guardrail.email"))
     if any(pattern.search(cleaned) for pattern in _PHONE_OR_DOCUMENT_RES):
-        reasons.append("número de telefone ou documento")
+        reasons.append(t("guardrail.phone_or_document"))
     return reasons

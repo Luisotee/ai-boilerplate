@@ -230,21 +230,22 @@ async def _set_send_announcements(deps: AgentDeps, number: int, subscribed: bool
             return t("tool.settings.announcements_failed")
         send = find_send(deps.db, number)
         if send is None:
-            return f"There is no scheduled message {number}. /broadcast shows the list."
+            return t("tool.settings.send_unknown", number=number)
         if send.status == "finished":
-            return f"Scheduled message {number} ({send.name}) has ended; nothing more will come."
+            return t("tool.settings.send_finished", number=number, name=send.name)
         set_send_opt_out(deps.db, send, user, opt_out=not subscribed)
     except Exception as e:
         safe_rollback(deps.db)
         logger.error(f"Error updating a scheduled-send opt-out: {e}", exc_info=True)
         return t("tool.settings.announcements_failed")
-    target = "this group" if is_group_jid(deps.whatsapp_jid) else "you"
-    if subscribed:
-        return f"Scheduled message {number} ({send.name}) is on again for {target}."
-    return (
-        f"Scheduled message {number} ({send.name}) is now off for {target}. "
-        f"(/broadcast on {number} turns it back on.)"
+    target = t(
+        "tool.settings.target_group"
+        if is_group_jid(deps.whatsapp_jid)
+        else "tool.settings.target_you"
     )
+    if subscribed:
+        return t("tool.settings.send_on", number=number, name=send.name, target=target)
+    return t("tool.settings.send_off", number=number, name=send.name, target=target)
 
 
 @agent.tool

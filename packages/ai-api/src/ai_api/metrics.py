@@ -34,7 +34,8 @@ def _route_label(request: Request) -> str:
 
     Never the raw path: it carries user identifiers (JIDs, job ids). Starlette
     does not always expose the matched route, so fall back to the endpoint
-    function name, then to the first path segment.
+    function name, then to a constant: never any part of the request path, which
+    an unknown URL could make unbounded.
     """
     route = request.scope.get("route")
     template = getattr(route, "path", None)
@@ -44,8 +45,7 @@ def _route_label(request: Request) -> str:
     name = getattr(endpoint, "__name__", None)
     if name:
         return name
-    parts = request.url.path.split("/")
-    return f"/{parts[1]}" if len(parts) > 1 and parts[1] else "/"
+    return "unmatched"
 
 
 class MetricsMiddleware(BaseHTTPMiddleware):

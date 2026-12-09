@@ -108,8 +108,8 @@ _STRINGS: dict[str, dict[str, str]] = {
         "clean.data_both": "{messages} and {documents} removed. Conversation data removed.",
         "clean.data_messages": "{messages} {verb}. Conversation data removed.",
         "clean.data_docs": "{documents} {verb}. Conversation data removed.",
-        "clean.doc_one": "document",
-        "clean.doc_many": "documents",
+        "clean.doc_one": "1 document",
+        "clean.doc_many": "{count} documents",
         "clean.verb_deleted_m": "deleted",
         "clean.verb_deleted_f": "deleted",
         "clean.all": (
@@ -340,6 +340,24 @@ _STRINGS: dict[str, dict[str, str]] = {
         ),
         "sched_agent.silent": "SILENT",
         "sched_agent.silent_envio": "SILENT|SEM_ENVIO",
+        "sched_agent.multi_summary": (
+            "(Scheduled message \u00ab{name}\u00bb: {count} versions, one per region and chat type)"
+        ),
+        "guardrail.link": "link",
+        "guardrail.email": "e-mail",
+        "guardrail.phone_or_document": "phone number or document",
+        "guardrail.prompt_contains": "The prompt contains {reasons}",
+        "tool.settings.send_unknown": (
+            "There is no scheduled message {number}. /broadcast shows the list."
+        ),
+        "tool.settings.send_finished": (
+            "Scheduled message {number} ({name}) has ended; nothing more will come."
+        ),
+        "tool.settings.send_on": "Scheduled message {number} ({name}) is on again for {target}.",
+        "tool.settings.send_off": (
+            "Scheduled message {number} ({name}) is now off for {target}. "
+            "(/broadcast on {number} turns it back on.)"
+        ),
         # -- scheduled-task notices ----------------------------------------
         "scheduled_notice.label": "Schedule #{id} ({schedule}{where})",
         "scheduled_notice.where_group": ", in the group “{name}”",
@@ -796,6 +814,28 @@ _STRINGS: dict[str, dict[str, str]] = {
         ),
         "sched_agent.silent": "SILENT",
         "sched_agent.silent_envio": "SILENT|SEM_ENVIO",
+        "sched_agent.multi_summary": (
+            "(Envio programado \u00ab{name}\u00bb: {count} vers\u00f5es, uma por regi\u00e3o e tipo de conversa)"
+        ),
+        "guardrail.link": "link",
+        "guardrail.email": "e-mail",
+        "guardrail.phone_or_document": "n\u00famero de telefone ou documento",
+        "guardrail.prompt_contains": "O prompt cont\u00e9m {reasons}",
+        "tool.settings.send_unknown": (
+            "N\u00e3o existe envio programado {number}. /broadcast mostra a lista."
+        ),
+        "tool.settings.send_finished": (
+            "O envio programado {number} ({name}) terminou; nada mais ser\u00e1 enviado."
+        ),
+        "tool.settings.send_on": (
+            "O envio programado {number} ({name}) est\u00e1 ativo de novo para {target}."
+        ),
+        "tool.settings.send_off": (
+            "O envio programado {number} ({name}) est\u00e1 desativado para {target}. "
+            "(/broadcast on {number} ativa de novo.)"
+        ),
+        "tool.settings.target_group": "este grupo",
+        "tool.settings.target_you": "voc\u00ea",
         # -- scheduled-task notices ----------------------------------------
         "scheduled_notice.label": "O agendamento #{id} ({schedule}{where})",
         "scheduled_notice.where_group": ", no grupo “{name}”",
@@ -880,8 +920,6 @@ _STRINGS: dict[str, dict[str, str]] = {
         "tool.settings.announcements_failed": (
             "Não consegui atualizar a configuração de avisos. Tente novamente."
         ),
-        "tool.settings.target_group": "este grupo",
-        "tool.settings.target_you": "você",
         "tool.settings.ann_already_on": "Os avisos já estavam ativos para {target}; nada mudou.",
         "tool.settings.ann_on_again": (
             "Os avisos estão ativos novamente para {target}. (/broadcast off os para.)"

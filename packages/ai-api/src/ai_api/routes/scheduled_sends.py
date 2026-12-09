@@ -36,6 +36,7 @@ from ..database import (
     get_db,
 )
 from ..deps import limiter
+from ..locale import t
 from ..logger import logger
 from ..runtime_config import runtime_config
 from ..scheduled_sends.agent_run import MAX_PROMPT_CHARS, build_prompt, generate_text
@@ -210,7 +211,9 @@ def _check_content(content_type: str, content: str) -> str:
         # agent to repeat to every chat.
         found = find_disallowed_content(content)
         if found:
-            raise HTTPException(status_code=422, detail="The prompt contains " + ", ".join(found))
+            raise HTTPException(
+                status_code=422, detail=t("guardrail.prompt_contains", reasons=", ".join(found))
+            )
     elif len(content) > MAX_TEXT_CHARS:
         raise HTTPException(
             status_code=422, detail=f"A text is at most {MAX_TEXT_CHARS} characters"

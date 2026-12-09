@@ -1387,10 +1387,10 @@ def set_setting_overrides_batch(db, mapping: dict[str, str]) -> None:
 def set_setting_override(db, key: str, value) -> None:
     """Upsert one runtime-setting override without committing.
 
-    ``value`` is stored as JSON text (a non-string is encoded); the caller
-    commits, as with ``set_setting_overrides_batch``.
+    ``value`` is stored as JSON text (also a string, quoted); the reader always
+    ``json.loads`` it. The caller commits, as with ``set_setting_overrides_batch``.
     """
-    raw = value if isinstance(value, str) else json.dumps(value)
+    raw = json.dumps(value)
     row = db.query(RuntimeSetting).filter(RuntimeSetting.key == key).first()
     if row is None:
         db.add(RuntimeSetting(key=key, value=raw))

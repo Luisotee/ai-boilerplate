@@ -39,6 +39,7 @@ from ..database import (
     ScheduledSendRunText,
     SessionLocal,
 )
+from ..locale import t as translate
 from ..logger import logger
 from ..runtime_config import runtime_config
 from ..services.broadcast import PLATFORMS, probe_platforms
@@ -555,7 +556,7 @@ async def prepare_run(run_id: uuid.UUID, token: datetime, http_client: httpx.Asy
         broadcast_text = (
             made[0]
             if len(made) == 1
-            else f"(Scheduled message «{snap.name}»: {len(made)} versions, one per chat type)"
+            else translate("sched_agent.multi_summary", name=snap.name, count=len(made))
         )
 
     if not any(t.skip_reason is None for t in targets):

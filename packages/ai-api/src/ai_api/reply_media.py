@@ -21,6 +21,7 @@ from, so a directive can never reach another conversation.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from dataclasses import dataclass
 
@@ -102,8 +103,10 @@ def _own_image(image: ReplyImage) -> FetchedImage:
 
 
 def _dedup_key(image: ReplyImage) -> str:
-    """URL when there is one, otherwise the byte length (tool-generated images)."""
-    return image.url or f"data:{len(image.data or b'')}"
+    """URL when there is one, otherwise the digest of the bytes (tool images)."""
+    if image.url:
+        return image.url
+    return "data:" + hashlib.sha256(image.data or b"").hexdigest()
 
 
 def _clean_caption(caption: str) -> str:
