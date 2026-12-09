@@ -481,6 +481,42 @@ services:
           memory: 512M
           cpus: '0.5'
 
+  # ==========================================================================
+  # Monitoring (profile `monitoring`): Grafana Alloy scrapes each service's
+  # /metrics and remote-writes it to Grafana Cloud. Start with
+  # `docker compose --profile monitoring up -d`.
+  # ==========================================================================
+  alloy:
+    image: grafana/alloy:v1.22.0
+    container_name: ${SERVICE_NAME:-aiagent}-alloy
+    restart: unless-stopped
+    # No privilege gain through setuid binaries; the process cap is deploy.resources.limits.pids.
+    security_opt:
+      - no-new-privileges:true
+    profiles: ['monitoring']
+    env_file: .env
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    volumes:
+      - ${ALLOY_CONFIG:-./monitoring/alloy-config.alloy}:/etc/alloy/config.alloy:ro
+    command: ['run', '/etc/alloy/config.alloy', '--stability.level=generally-available']
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - aiagent-network
+    deploy:
+      resources:
+        limits:
+          pids: 128
+          # Alloy holds a WAL for 4 remote-written scrape jobs; 64M made it
+          # OOM-restart in a loop, 256M leaves headroom for Go's GC.
+          memory: 256M
+          cpus: '0.15'
+
 volumes:
   postgres-data:
   redis-data:

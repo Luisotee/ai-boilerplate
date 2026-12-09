@@ -13,6 +13,7 @@ import { extractPhotoData, type PhotoExtraction } from './handlers/photo.js';
 import { collectAlbumItem } from './utils/album-buffer.js';
 import { extractDocumentData } from './handlers/document.js';
 import { chatPdfTooLargeText } from './utils/chat-pdf.js';
+import { locale } from './locale.js';
 import { handleSharedContact, offerPhoneLink } from './handlers/link-prompt.js';
 import { logger } from './logger.js';
 import * as telegramApi from './services/telegram-api.js';
@@ -24,6 +25,7 @@ import { isWhitelisted, type Whitelist } from './utils/whitelist.js';
 import { getLiveWhitelist } from './services/live-whitelist.js';
 import { decideGroupGating } from './utils/gating.js';
 import { isSenderGroupAdmin } from './services/group-admin.js';
+import { messagesReceived } from './metrics.js';
 
 // "@bot, then the question": the sender's next group message after a mention
 // counts as addressed (utils/mention-window.ts). Keyed `<chat id>|<sender id>`.
@@ -90,8 +92,8 @@ async function handleAlbumPhoto(
   if (images.length === 0) {
     await ctx.reply(
       results.some((r) => r.kind === 'too-large')
-        ? "Sorry, that image is larger than Telegram's 20 MB bot download limit. Please send a smaller file."
-        : "Sorry, I couldn't download that image. Please try again."
+        ? locale.telegramImageTooLarge
+        : locale.imageDownloadFailed
     );
     return;
   }
@@ -108,6 +110,31 @@ async function handleAlbumPhoto(
 }
 
 export function registerUpdateHandlers(): void {
+  // Count every incoming message once, before any handler decides to skip it.
+  bot.use(async (ctx, next) => {
+    const message = ctx.message;
+    if (message) {
+      const type = message.location
+        ? 'location'
+        : message.contact
+          ? 'contact'
+          : message.photo
+            ? 'image'
+            : message.document
+              ? 'document'
+              : message.voice || message.audio
+                ? 'audio'
+                : message.text
+                  ? 'text'
+                  : 'other';
+      messagesReceived.inc({
+        type,
+        conversation_type: chatTypeToConversationType(ctx.chat?.type ?? 'private'),
+      });
+    }
+    await next();
+  });
+
   // ---------------- Account linking (phone share) ----------------
   // Registered FIRST: grammY runs middleware in registration order, and the
   // catch-all `message:text` below would otherwise forward /linkphone to the
@@ -125,6 +152,33 @@ export function registerUpdateHandlers(): void {
     // A shared contact is not a question: it must not consume the window.
     if ((await resolveGate(ctx, { mentionWindow: false })).skip) return;
     await handleSharedContact(ctx);
+  });
+
+  // ---------------- Location ----------------
+  // A shared pin. Live-location MOVES arrive as edited messages, which this
+  // filter does not see, so a live share answers once, like a static pin.
+  bot.on('message:location', async (ctx) => {
+    const { skip, isGroup, saveOnly } = await resolveGate(ctx);
+    if (skip) return;
+
+    const { latitude, longitude } = ctx.msg.location;
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      Math.abs(latitude) > 90 ||
+      Math.abs(longitude) > 180
+    ) {
+      return;
+    }
+    const coords = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+    const marker = `[${locale.locationLabel}: ${coords}]`;
+
+    await handleTextMessage(ctx, marker, {
+      senderJid: ctx.from ? chatIdToJid(ctx.from.id) : undefined,
+      saveOnly,
+      location: { latitude, longitude },
+      isGroupAdmin: isGroup && !saveOnly ? await isSenderGroupAdmin(ctx) : undefined,
+    });
   });
 
   // ---------------- Text ----------------
@@ -225,15 +279,13 @@ export function registerUpdateHandlers(): void {
 
     switch (result.kind) {
       case 'too-large':
-        await ctx.reply(
-          "Sorry, that voice message is larger than Telegram's 20 MB bot download limit. Please send a shorter clip."
-        );
+        await ctx.reply(locale.telegramAudioTooLarge);
         break;
       case 'download-error':
-        await ctx.reply("Sorry, I couldn't download that voice message. Please try again.");
+        await ctx.reply(locale.audioDownloadFailed);
         break;
       case 'transcription-failed':
-        await ctx.reply("Sorry, I couldn't transcribe that voice message. Please try again.");
+        await ctx.reply(locale.transcriptionFailed);
         break;
     }
   });
@@ -277,12 +329,10 @@ export function registerUpdateHandlers(): void {
         });
         break;
       case 'too-large':
-        await ctx.reply(
-          "Sorry, that image is larger than Telegram's 20 MB bot download limit. Please send a smaller file."
-        );
+        await ctx.reply(locale.telegramImageTooLarge);
         break;
       case 'download-error':
-        await ctx.reply("Sorry, I couldn't download that image. Please try again.");
+        await ctx.reply(locale.imageDownloadFailed);
         break;
     }
   });
@@ -319,18 +369,16 @@ export function registerUpdateHandlers(): void {
         });
         break;
       case 'wrong-type':
-        await ctx.reply('Sorry, I can only process PDF documents. Please send a PDF file.');
+        await ctx.reply(locale.pdfOnly);
         break;
       case 'too-large':
-        await ctx.reply(
-          "Sorry, that PDF is larger than Telegram's 20 MB bot download limit. Please send a smaller file."
-        );
+        await ctx.reply(locale.telegramPdfTooLarge);
         break;
       case 'over-chat-limit':
         await ctx.reply(chatPdfTooLargeText());
         break;
       case 'download-error':
-        await ctx.reply("Sorry, I couldn't download that file. Please try again.");
+        await ctx.reply(locale.fileDownloadFailed);
         break;
     }
   });

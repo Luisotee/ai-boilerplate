@@ -1,7 +1,7 @@
 import './instrument.js';
 import { Sentry } from './instrument.js';
 import { config } from './config.js';
-import { hasValidApiKey } from './utils/api-key.js';
+import { hasValidApiKey, hasValidMetricsKey } from './utils/api-key.js';
 import { validateRequiredEnv } from './config-validation.js';
 import Fastify from 'fastify';
 import FastifySwagger from '@fastify/swagger';
@@ -20,7 +20,9 @@ import { markBotDisconnected, markBotReady } from './services/bot-state.js';
 import { ALLOWED_UPDATES, startLongPolling, stopLongPolling } from './polling.js';
 import type { RunnerHandle } from '@grammyjs/runner';
 import { registerUpdateHandlers } from './updates.js';
+import { buildCommandMenu } from './utils/command-menu.js';
 import { registerHealthRoutes } from './routes/health.js';
+import { registerMetricsRoutes } from './routes/metrics.js';
 import { registerStatusRoutes } from './routes/status.js';
 import { registerWebhookRoutes } from './routes/webhook.js';
 import { registerMessagingRoutes } from './routes/messaging.js';
@@ -74,10 +76,19 @@ async function start() {
   // its own secret_token header for webhook verification). In polling mode the
   // /webhook route is never registered, so the exemption only yields a 404.
   app.addHook('onRequest', async (request, reply) => {
+    const path = request.url.split('?')[0];
     if (
-      request.url.startsWith('/health') ||
-      (config.docsEnabled && request.url.startsWith('/docs')) ||
-      request.url.startsWith('/webhook')
+      path.startsWith('/health') ||
+      (config.docsEnabled && path.startsWith('/docs')) ||
+      path === '/webhook'
+    ) {
+      return;
+    }
+    // /metrics takes the API key as X-API-Key or a bearer token for a scraper.
+    if (
+      config.metricsEnabled &&
+      path === '/metrics' &&
+      hasValidMetricsKey(request.headers, config.telegramApiKey)
     ) {
       return;
     }
@@ -96,8 +107,11 @@ async function start() {
     // requests get a 401 without ever being counted — the limiter does NOT
     // throttle API-key guessing.
     allowList: (req) =>
-      req.url.startsWith('/health') ||
-      req.url.startsWith('/webhook') ||
+      req.url.split('?')[0].startsWith('/health') ||
+      req.url.split('?')[0] === '/webhook' ||
+      (config.metricsEnabled &&
+        req.url.split('?')[0] === '/metrics' &&
+        hasValidMetricsKey(req.headers, config.telegramApiKey)) ||
       hasValidApiKey(req.headers['x-api-key'], config.telegramApiKey),
   });
 
@@ -116,7 +130,7 @@ async function start() {
           { name: 'Health', description: 'Health check endpoints' },
           { name: 'Webhook', description: 'Telegram webhook endpoints' },
           { name: 'Messaging', description: 'Text messaging, reactions, typing' },
-          { name: 'Media', description: 'Platform-specific media (location/contact are 501)' },
+          { name: 'Media', description: 'Media (images/documents), location and contact sharing' },
         ],
         components: {
           securitySchemes: {
@@ -153,6 +167,14 @@ async function start() {
   markBotReady(bot.botInfo.username);
   app.log.info({ botUsername: bot.botInfo.username, botId: bot.botInfo.id }, 'Bot initialized');
 
+  // Suggested command menu. Best-effort: a Telegram error here must not stop
+  // the bot from serving messages.
+  try {
+    await bot.api.setMyCommands(buildCommandMenu());
+  } catch (error) {
+    logger.warn({ error }, 'Failed to set Telegram command menu');
+  }
+
   await registerHealthRoutes(app);
   await registerStatusRoutes(app);
   // Polling mode registers no /webhook route: it is exempt from API-key auth
@@ -160,6 +182,7 @@ async function start() {
   if (!polling) await registerWebhookRoutes(app);
   await registerMessagingRoutes(app);
   await registerMediaRoutes(app);
+  if (config.metricsEnabled) await registerMetricsRoutes(app);
 
   if (process.env.SENTRY_DSN_NODE) {
     Sentry.setupFastifyErrorHandler(app);

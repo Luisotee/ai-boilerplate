@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { config } from '../config.js';
+import { locale } from '../locale.js';
 import { logger } from '../logger.js';
-import { verifyWebhookSignature } from '../utils/webhook-signature.js';
+import { secretsMatch, verifyWebhookSignature } from '../utils/webhook-signature.js';
 import {
   extractMessages,
   getSenderPhone,
@@ -10,10 +11,11 @@ import {
   getMediaId,
   getDocumentFilename,
 } from '../utils/message.js';
-import type { WebhookBody } from '../utils/message.js';
+import type { WebhookBody, WebhookLocationMessage } from '../utils/message.js';
 import { WebhookBodySchema } from '../schemas/webhook.js';
 import { sendReaction, sendText, sendTypingIndicator } from '../services/graph-api.js';
 import { handleTextMessage } from '../handlers/text.js';
+import { messagesReceived } from '../metrics.js';
 import { extractAndTranscribeAudio } from '../handlers/audio.js';
 import { extractImageData } from '../handlers/image.js';
 import { extractDocumentData } from '../handlers/document.js';
@@ -66,7 +68,8 @@ export async function registerWebhookRoutes(app: FastifyInstance) {
         'Webhook verification request'
       );
 
-      if (mode === 'subscribe' && token === config.meta.webhookVerifyToken) {
+      const tokenMatches = secretsMatch(token, config.meta.webhookVerifyToken);
+      if (mode === 'subscribe' && tokenMatches) {
         logger.info('Webhook verification successful');
         return reply
           .code(200)
@@ -74,10 +77,7 @@ export async function registerWebhookRoutes(app: FastifyInstance) {
           .send(challenge || '');
       }
 
-      logger.warn(
-        { mode, tokenMatch: token === config.meta.webhookVerifyToken },
-        'Webhook verification failed'
-      );
+      logger.warn({ mode, tokenMatch: tokenMatches }, 'Webhook verification failed');
       return reply.code(403).send({ error: 'Verification failed' });
     }
   );
@@ -103,27 +103,30 @@ export async function registerWebhookRoutes(app: FastifyInstance) {
       },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
-      // Verify webhook signature if app secret is configured
-      if (config.meta.appSecret) {
-        const signature = request.headers['x-hub-signature-256'] as string | undefined;
+      // Always verify the signature; with no app secret nothing can be verified,
+      // so everything is refused.
+      if (!config.meta.appSecret) {
+        logger.error('META_APP_SECRET is not set: refusing webhook');
+        return reply.code(500).send({ error: 'Internal error' });
+      }
+      const signature = request.headers['x-hub-signature-256'] as string | undefined;
 
-        if (!signature) {
-          logger.warn('Missing X-Hub-Signature-256 header');
-          return reply.code(401).send({ error: 'Missing signature' });
-        }
+      if (!signature) {
+        logger.warn('Missing X-Hub-Signature-256 header');
+        return reply.code(401).send({ error: 'Missing signature' });
+      }
 
-        // Use the raw bytes captured by the custom JSON content type parser in main.ts
-        const rawBody = (request as unknown as { rawBody: Buffer }).rawBody;
-        if (!rawBody) {
-          logger.warn('Missing raw body for signature verification');
-          return reply.code(500).send({ error: 'Internal error' });
-        }
-        const isValid = verifyWebhookSignature(rawBody, signature, config.meta.appSecret);
+      // Use the raw bytes captured by the custom JSON content type parser in main.ts
+      const rawBody = (request as unknown as { rawBody: Buffer }).rawBody;
+      if (!rawBody) {
+        logger.warn('Missing raw body for signature verification');
+        return reply.code(500).send({ error: 'Internal error' });
+      }
+      const isValid = verifyWebhookSignature(rawBody, signature, config.meta.appSecret);
 
-        if (!isValid) {
-          logger.warn('Invalid webhook signature');
-          return reply.code(401).send({ error: 'Invalid signature' });
-        }
+      if (!isValid) {
+        logger.warn('Invalid webhook signature');
+        return reply.code(401).send({ error: 'Invalid signature' });
       }
 
       // Validate top-level webhook structure before processing
@@ -165,6 +168,36 @@ async function passesWhitelist(senderPhone: string): Promise<boolean> {
  * Process incoming webhook messages asynchronously.
  * This runs after the 200 response has been sent to Meta.
  */
+interface ParsedLocation {
+  latitude: number;
+  longitude: number;
+  label: string;
+}
+
+/**
+ * A pin Meta accepts but the AI API cannot use: absent or non-numeric
+ * coordinates, or outside the valid ranges. Returns undefined so the caller
+ * neither shows a typing indicator nor forwards a location it would drop.
+ */
+function parseLocation(location: WebhookLocationMessage | undefined): ParsedLocation | undefined {
+  if (!location) return undefined;
+  const latitude = Number(location.latitude);
+  const longitude = Number(location.longitude);
+  if (
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    Math.abs(latitude) > 90 ||
+    Math.abs(longitude) > 180
+  ) {
+    return undefined;
+  }
+  return {
+    latitude,
+    longitude,
+    label: [location.name, location.address].filter(Boolean).join(' — '),
+  };
+}
+
 async function processWebhookMessages(body: WebhookBody): Promise<void> {
   const extracted = extractMessages(body);
 
@@ -177,6 +210,11 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
     const senderPhone = getSenderPhone(message);
     const senderName = getSenderName(contact);
     const messageId = message.id;
+    messagesReceived.inc({ type: message.type, conversation_type: 'private' });
+
+    // Parse a location up front so the typing indicator only fires for a pin
+    // that will actually be forwarded (an invalid one is silently skipped).
+    const location = message.type === 'location' ? parseLocation(message.location) : undefined;
 
     // Whitelist check: skip non-whitelisted phones
     if (!(await passesWhitelist(senderPhone))) {
@@ -197,7 +235,8 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
       message.type === 'text' ||
       message.type === 'image' ||
       message.type === 'audio' ||
-      message.type === 'document'
+      message.type === 'document' ||
+      location !== undefined
     ) {
       await sendTypingIndicator(messageId);
     }
@@ -221,10 +260,7 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
               const text = caption || 'Image received';
               await handleTextMessage(senderPhone, messageId, text, senderName, imageData);
             } else {
-              await sendText(
-                senderPhone,
-                'Sorry, I could not process that image. Please try sending it again.'
-              );
+              await sendText(senderPhone, locale.imageProcessFailed);
             }
           }
           break;
@@ -267,11 +303,31 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
               );
             } else {
               // Non-PDF or download failure — send user-facing error
-              await sendText(
-                senderPhone,
-                'Sorry, I can only process PDF documents. Please send a PDF file.'
-              );
+              await sendText(senderPhone, locale.pdfOnly);
             }
+          }
+          break;
+        }
+
+        case 'location': {
+          // The marker goes to history; the coordinates travel separately so the
+          // AI API can attach them to a report without trusting the model.
+          if (location) {
+            const coords = `${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)}`;
+            const marker = location.label
+              ? `[${locale.locationLabel}: ${coords} — ${location.label}]`
+              : `[${locale.locationLabel}: ${coords}]`;
+            await handleTextMessage(
+              senderPhone,
+              messageId,
+              marker,
+              senderName,
+              undefined,
+              undefined,
+              {
+                location: { latitude: location.latitude, longitude: location.longitude },
+              }
+            );
           }
           break;
         }

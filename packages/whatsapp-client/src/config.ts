@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { parseGroupGating } from './utils/gating.js';
+import { locale } from './locale.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(__dirname, '..');
@@ -37,6 +38,14 @@ if (groupGating.invalid) {
   console.warn(`[config] Invalid GROUP_GATING "${process.env.GROUP_GATING}", using "jid"`);
 }
 
+/** Comma-separated command names (leading `/` and case ignored); empty = none. */
+function parseCommandList(raw: string | undefined): string[] {
+  return (raw ?? '')
+    .split(',')
+    .map((entry) => entry.trim().replace(/^\/+/, '').toLowerCase())
+    .filter(Boolean);
+}
+
 function parseNonNegativeInt(name: string, defaultValue: number): number {
   const raw = process.env[name];
   if (raw === undefined || raw === '') return defaultValue;
@@ -52,6 +61,9 @@ export const config = {
   // The bot's name, shared with the AI API. Here it is one of the names a typed
   // `@Name` group mention is matched against (utils/typed-mention.ts).
   botName: (process.env.BOT_NAME || '').trim(),
+  // Group messages starting with one of these commands address the bot by
+  // itself (a fork's region command, say), without an @mention.
+  selfAddressingCommands: parseCommandList(process.env.SELF_ADDRESSING_COMMANDS),
   // GROUP_MENTION_WINDOW_SECONDS: after a group message mentions the bot, the
   // same sender's next message within this window counts as addressed (e.g. a
   // voice note after "@bot"). 0 disables it.
@@ -69,6 +81,7 @@ export const config = {
   corsOrigins: process.env.CORS_ORIGINS || '',
   // Swagger UI and the OpenAPI JSON answer without a key, so they are opt-in.
   docsEnabled: ['true', '1'].includes((process.env.API_DOCS_ENABLED || '').trim().toLowerCase()),
+  metricsEnabled: ['true', '1'].includes((process.env.METRICS_ENABLED || '').trim().toLowerCase()),
   rateLimitGlobal: parseInt(process.env.RATE_LIMIT_GLOBAL || '30', 10),
   rateLimitExpensive: parseInt(process.env.RATE_LIMIT_EXPENSIVE || '5', 10),
   // Timeouts
@@ -99,10 +112,8 @@ export const config = {
   },
   // Baileys sends: per-attempt timeout (a send on a dead socket can hang forever)
   sendTimeoutMs: parseNonNegativeInt('SEND_TIMEOUT_MS', 60000),
-  // Reply sent when processing a message fails (forks set their own language)
-  errorReplyText:
-    process.env.ERROR_REPLY_TEXT ||
-    'Sorry, I encountered an error processing your message. Please try again.',
+  // Reply sent when processing a message fails (locale, or ERROR_REPLY_TEXT)
+  errorReplyText: locale.errorReply,
   messageSplit: {
     enabled: process.env.MESSAGE_SPLIT_ENABLED !== 'false',
     baseDelayMs: parseNonNegativeInt('MESSAGE_SPLIT_BASE_DELAY_MS', 600),

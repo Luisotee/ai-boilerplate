@@ -19,6 +19,11 @@
 
 const MIN_NAME_LENGTH = 2;
 
+/** Drops accents: `OCAIÊ` → `OCAIE`, whether typed precomposed or not. */
+function foldAccents(s: string): string {
+  return s.normalize('NFD').replace(/\p{M}/gu, '');
+}
+
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -44,12 +49,13 @@ export function isTypedMention(
   names: readonly (string | undefined | null)[]
 ): boolean {
   if (!text || !text.includes('@')) return false;
+  const folded = foldAccents(text);
   for (const name of normalizeMentionNames(names)) {
     const pattern = new RegExp(
-      `(?:^|[^\\p{L}\\p{N}_@/.])@${escapeRegExp(name)}(?![\\p{L}\\p{N}_])`,
+      `(?:^|[^\\p{L}\\p{N}_@/.])@${escapeRegExp(foldAccents(name))}(?![\\p{L}\\p{N}_])`,
       'iu'
     );
-    if (pattern.test(text)) return true;
+    if (pattern.test(folded)) return true;
   }
   return false;
 }

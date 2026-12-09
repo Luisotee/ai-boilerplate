@@ -7,6 +7,8 @@
  * the AI API enforces the same CHAT_PDF_MAX_MB again.
  */
 
+import { locale } from '../locale.js';
+
 export const DEFAULT_CHAT_PDF_MAX_MB = 20;
 
 export function chatPdfMaxMb(): number {
@@ -26,5 +28,5 @@ export function base64DecodedSize(base64: string): number {
 
 /** What the user is told when a PDF is over the cap. */
 export function chatPdfTooLargeText(): string {
-  return `Sorry, that PDF is larger than the ${chatPdfMaxMb()} MB limit for documents in a chat. Please send a smaller file, or just the part that matters.`;
+  return locale.chatPdfTooLarge(chatPdfMaxMb());
 }
