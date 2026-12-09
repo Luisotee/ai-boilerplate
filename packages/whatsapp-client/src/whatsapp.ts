@@ -640,6 +640,26 @@ export async function initializeWhatsApp(): Promise<void> {
         const whatsappJid = stripDeviceSuffix(msg.key.remoteJid!);
         const isGroup = isGroupChat(whatsappJid);
         const whatsappLid = isLid(whatsappJid) ? whatsappJid : undefined;
+
+        // Count every inbound message here, before any gate can skip it, so the
+        // counter means "received" the same way in all three clients.
+        const normalizedMessage = normalizeMessageContent(msg.message);
+        const msgType = normalizedMessage?.imageMessage
+          ? 'image'
+          : normalizedMessage?.audioMessage
+            ? 'audio'
+            : normalizedMessage?.documentMessage
+              ? 'document'
+              : normalizedMessage?.locationMessage || normalizedMessage?.liveLocationMessage
+                ? 'location'
+                : normalizedMessage?.conversation || normalizedMessage?.extendedTextMessage
+                  ? 'text'
+                  : 'other';
+        messagesReceived.inc({
+          type: msgType,
+          conversation_type: isGroup ? 'group' : 'private',
+        });
+
         const phone = await resolveSenderPhone(sock, msg.key.remoteJid!, msg.key.remoteJidAlt);
 
         // Whitelist gate. Must run AFTER resolveSenderPhone — a LID-addressed
@@ -670,22 +690,6 @@ export async function initializeWhatsApp(): Promise<void> {
           );
           continue;
         }
-
-        // Normalize message content to handle wrappers (viewOnce, ephemeral, etc.)
-        const normalizedMessage = normalizeMessageContent(msg.message);
-        const msgType = normalizedMessage?.imageMessage
-          ? 'image'
-          : normalizedMessage?.audioMessage
-            ? 'audio'
-            : normalizedMessage?.documentMessage
-              ? 'document'
-              : normalizedMessage?.locationMessage || normalizedMessage?.liveLocationMessage
-                ? 'location'
-                : 'text';
-        messagesReceived.inc({
-          type: msgType,
-          conversation_type: isGroup ? 'group' : 'private',
-        });
 
         // Determine whether the bot should respond in a group
         const botJid = stripDeviceSuffix(sock.user!.id);

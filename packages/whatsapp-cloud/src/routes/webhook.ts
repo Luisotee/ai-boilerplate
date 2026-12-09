@@ -201,7 +201,8 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
       message.type === 'text' ||
       message.type === 'image' ||
       message.type === 'audio' ||
-      message.type === 'document'
+      message.type === 'document' ||
+      message.type === 'location'
     ) {
       await sendTypingIndicator(messageId);
     }

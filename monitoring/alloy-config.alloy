@@ -2,6 +2,8 @@
 // Scrapes Prometheus metrics from every service and ships them to Grafana Cloud.
 // Every /metrics endpoint is keyed: Alloy sends each service's own API key as a
 // bearer token (the container's environment, which compose fills from .env).
+// The client jobs need METRICS_ENABLED=true; the ai_api job starts returning
+// samples once the AI API ships its /metrics route (Python monitoring slice).
 
 prometheus.scrape "ai_api" {
   targets = [{
@@ -45,10 +47,10 @@ prometheus.scrape "telegram" {
 
 prometheus.remote_write "grafana_cloud" {
   endpoint {
-    url = env("GRAFANA_PROM_URL")
+    url = sys.env("GRAFANA_PROM_URL")
     basic_auth {
-      username = env("GRAFANA_PROM_USER")
-      password = env("GRAFANA_API_TOKEN")
+      username = sys.env("GRAFANA_PROM_USER")
+      password = sys.env("GRAFANA_API_TOKEN")
     }
   }
 }
