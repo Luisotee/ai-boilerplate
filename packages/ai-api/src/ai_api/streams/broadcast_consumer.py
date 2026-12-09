@@ -86,10 +86,12 @@ from ..database import (
     is_group_jid,
 )
 from ..logger import logger
+from ..plugins import broadcast_observers
 from ..runtime_config import runtime_config
 from ..services.broadcast import (
     NOT_WHITELISTED,
     SKIP_CLOUD_WINDOW,
+    SKIP_DEADLINE,
     SKIP_OPTED_OUT,
     SKIP_UNKNOWN_CLIENT,
     SKIP_USER_DELETED,
@@ -459,6 +461,14 @@ def _lane_has_pending(broadcast_id: uuid.UUID, platform: str) -> bool:
     return _next_recipient(broadcast_id, platform) is not None
 
 
+def _owning_observer(db, broadcast_id: uuid.UUID):
+    """The plugin observer that owns this broadcast, if any."""
+    for observer in broadcast_observers():
+        if observer.owns(db, broadcast_id):
+            return observer
+    return None
+
+
 def _next_recipient(broadcast_id: uuid.UUID, platform: str) -> _Claimed | None:
     """Next pending recipient on this lane, re-checking eligibility right before sending.
 
@@ -473,6 +483,8 @@ def _next_recipient(broadcast_id: uuid.UUID, platform: str) -> _Claimed | None:
     db = SessionLocal()
     try:
         cloud_in_use = platform == "baileys" and cloud_seen(db)
+        observer = _owning_observer(db, broadcast_id)
+        deadline = observer.send_deadline(db, broadcast_id) if observer is not None else None
         # A scheduled send's run: its own opt-outs are re-checked per send too.
         scheduled_send_id = (
             db.query(ScheduledSendRun.scheduled_send_id)
@@ -497,6 +509,13 @@ def _next_recipient(broadcast_id: uuid.UUID, platform: str) -> _Claimed | None:
             reason = None
             if user is None:
                 reason = SKIP_USER_DELETED
+            elif observer is not None:
+                # An owning plugin replaces core's routing/opt-out rules; it only
+                # answers whether this recipient is still wanted, and by when.
+                if deadline is not None and _utcnow() >= deadline:
+                    reason = SKIP_DEADLINE
+                else:
+                    reason = observer.still_wanted(db, broadcast_id, rec)
             elif user.broadcast_opt_out:
                 reason = SKIP_OPTED_OUT
             elif (
@@ -540,6 +559,7 @@ def _record(
         rec = db.get(BroadcastRecipient, recipient_id)
         if rec is None:
             return 0
+        observer = _owning_observer(db, rec.broadcast_id)
         rec.attempts += 1
         rec.attempt_started_at = None
         if status:
@@ -549,6 +569,17 @@ def _record(
             rec.sent_at = _utcnow()
         if rec.user_id and history_text is not None:
             db.add(ConversationMessage(user_id=rec.user_id, role="assistant", content=history_text))
+        if observer is not None:
+            user = db.get(User, rec.user_id) if rec.user_id else None
+            observer.record_outcome(
+                db,
+                rec.broadcast_id,
+                user,
+                rec.address,
+                rec.status,
+                error_code,
+                history_text if status == "sent" else None,
+            )
         db.commit()
         return rec.attempts
     finally:

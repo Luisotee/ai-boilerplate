@@ -43,7 +43,7 @@ scripts/
 
 ## Subsystem Docs (Load on Demand)
 
-Deep detail lives in `AGENTS.md` (symlinked to `CLAUDE.md`) next to the code. **These subsystems cross folders, so read the file before changing any part of one**, even when editing from another folder:
+Deep detail lives in `AGENTS.md` (symlinked to `CLAUDE.md`) next to the code. **These subsystems cross folders, so read the file before changing any part of one**, even when editing from another folder. If `bots/` exists, also read `bots/AGENTS.md`.
 
 | File | Covers |
 |------|--------|
@@ -61,6 +61,7 @@ Deep detail lives in `AGENTS.md` (symlinked to `CLAUDE.md`) next to the code. **
 | `packages/ai-api/docs/admin-api.md` | `/admin` routes, runtime settings `REGISTRY` |
 | `packages/ai-api/docs/media-and-kb.md` | KB dedup, hybrid/vector search, PDF parser, STT |
 | `packages/ai-api/docs/group-topics.md` | Group topics job (opt-in), topic search |
+| `docs/plugins.md` | `BOT` plugin hook API (`ai_api/plugins.py`): registry groups, `load_plugin`, interceptors, redactors, worker/broadcast/scheduled-send hooks, boot checks |
 | `packages/ai-api/docs/markdown-formatting.md` | Model-output Markdown → WhatsApp/Telegram conversion |
 | `packages/ai-api/docs/logfire.md` | Logfire instrumentation details |
 | `docs/architecture.md`, `docs/commands.md`, `docs/testing.md`, `docs/workflows.md`, `docs/devflow.md` | Full message flow, command list, test patterns, workflow steps, Devflow board |

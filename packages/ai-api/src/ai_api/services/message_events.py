@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from ..database import ConversationMessage, find_user, is_group_jid
 from ..logger import logger
+from ..plugins import apply_redactors, refuses_edit
 
 
 def may_change(
@@ -101,10 +102,15 @@ def edit_message(
     `"<sender_name>: "` prefix, as `/chat/save` and `/chat/enqueue` wrote them.
     """
     is_group = is_group_jid(whatsapp_jid)
+    # Plugin redactors scrub the new text; an edit guard refuses a stored row.
+    new_text = apply_redactors(new_text)
     changed = []
     for row in _matching_rows(db, whatsapp_jid, message_id, phone):
         if not may_change(row.sender_jid, sender_jid, is_group=is_group):
             logger.info(f"Edit of {message_id} in {whatsapp_jid} ignored: not the sender")
+            continue
+        if refuses_edit(row.content):
+            logger.info(f"Edit of {message_id} in {whatsapp_jid} refused by plugin")
             continue
         row.content = f"{row.sender_name}: {new_text}" if row.sender_name else new_text
         changed.append(row)

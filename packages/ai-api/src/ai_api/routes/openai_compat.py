@@ -48,8 +48,10 @@ from ..config import settings
 from ..database import User, get_db
 from ..deps import limiter
 from ..logger import logger
+from ..plugins import ChatTurn, interceptors
 from ..queue.connection import get_redis_client
 from ..queue.utils import get_job_chunks
+from ..schemas import ChatRequest
 from ..services.api_keys import authenticate
 from ..services.chat_jobs import enqueue_text_job
 from ..services.link import link_command_reply
@@ -236,10 +238,17 @@ async def _command_reply(db: Session, user: User, text: str) -> str | None:
         return await link_command_reply(
             db, get_redis_client, user, user.whatsapp_jid, "private", parts
         )
-    result = parse_and_execute(
-        db, str(user.id), user.whatsapp_jid, text, conversation_type="private"
-    )
-    return result.response_text if result.is_command else None
+    async with get_redis_client() as redis_client:
+        result = await parse_and_execute(
+            db,
+            str(user.id),
+            user.whatsapp_jid,
+            text,
+            conversation_type="private",
+            redis=redis_client,
+            sender_jid=user.whatsapp_jid,
+        )
+    return result.text if result is not None else None
 
 
 async def _poll_once(redis, job_id: str) -> tuple[str, str | None]:
@@ -397,10 +406,37 @@ async def chat_completions(
     created = int(time.time())
 
     try:
-        reply = await _command_reply(db, user, text)
+        reply = None
         job_id = None
+        flagged = False
+        # Plugin chat interceptors: `before_commands` may rewrite the message or
+        # answer on its own (e.g. a natural-language login).
+        turn = ChatTurn(
+            request=ChatRequest(
+                whatsapp_jid=user.whatsapp_jid,
+                message=text,
+                conversation_type="private",
+                client_id=WEB_CLIENT_ID,
+            ),
+            db=db,
+            redis=None,
+            surface="v1",
+            message=text,
+        )
+        async with get_redis_client() as redis_client:
+            turn.redis = redis_client
+            for fn, _keys in interceptors("before_commands"):
+                response = await fn(turn)
+                if response is not None:
+                    reply = response.response
+                    flagged = response.contained_credentials or turn.contained_credentials
+                    break
         if reply is None:
-            job_id = await enqueue_text_job(db, user, text, client_id=WEB_CLIENT_ID)
+            reply = await _command_reply(db, user, turn.message)
+            if reply is not None:
+                flagged = turn.contained_credentials
+            else:
+                job_id = await enqueue_text_job(db, user, turn.message, client_id=WEB_CLIENT_ID)
     except OpenAIError:
         raise
     except Exception:
@@ -419,12 +455,17 @@ async def chat_completions(
                 completion_id, created, job_id=job_id, text=reply, include_usage=include_usage
             ),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                **({"X-Contained-Credentials": "true"} if flagged else {}),
+            },
         )
 
     if reply is None:
         reply = await _wait_for_reply(request, job_id)
-    return _completion(completion_id, created, reply)
+    headers = {"X-Contained-Credentials": "true"} if flagged else None
+    return JSONResponse(content=_completion(completion_id, created, reply), headers=headers)
 
 
 @router.get("/models")

@@ -23,10 +23,10 @@ from sqlalchemy.orm import Session
 from ..agent.core import warn_on_removed_tools
 from ..agent.effective_prompt import build_effective_prompt, preview_deps, prompt_code_hash
 from ..agent.prompt import (
-    DEFAULT_PROMPT_HASH,
-    DEFAULT_SYSTEM_PROMPT,
     SECTIONS_BY_KEY,
     WHOLE_OVERRIDE_KEY,
+    default_prompt_hash,
+    default_system_prompt,
     load_resolved_prompt,
     section_hash,
 )
@@ -57,6 +57,7 @@ from ..runtime_config import (
     coerce_value,
     display_value,
     runtime_config,
+    source_value,
 )
 from ..schemas import (
     EffectivePromptResponse,
@@ -105,7 +106,7 @@ def _prompt_payload(db: Session) -> PromptResponse:
     return PromptResponse(
         content=resolved.text,
         is_overridden=resolved.whole.active or bool(applied),
-        default_length=len(DEFAULT_SYSTEM_PROMPT),
+        default_length=len(default_system_prompt()),
         updated_at=updated_at,
         stale=resolved.whole.stale,
         sections_overridden=len(applied),
@@ -196,7 +197,7 @@ async def put_prompt(request: UpdatePromptRequest, db: Session = Depends(get_db)
         _write_override(
             db,
             lambda: set_prompt_override(
-                db, WHOLE_OVERRIDE_KEY, request.content, DEFAULT_PROMPT_HASH
+                db, WHOLE_OVERRIDE_KEY, request.content, default_prompt_hash()
             ),
         )
         logger.info("Whole-prompt override updated (%d chars)", len(request.content))
@@ -333,7 +334,7 @@ def _settings_payload(db: Session, processes: list[dict] | None = None) -> Setti
     overrides = get_setting_overrides(db)  # key -> JSON string
     items: list[SettingItem] = []
     for spec in REGISTRY:
-        default = getattr(settings, spec.key)
+        default = source_value(spec.key)
         has_override = spec.hot and spec.key in overrides
         if has_override:
             try:
@@ -612,7 +613,7 @@ def _check_delay_revert(key: str) -> None:
     pair = ("broadcast_min_delay_seconds", "broadcast_max_delay_seconds")
     if key not in pair:
         return
-    effective = {k: getattr(settings, k) if k == key else runtime_config.get(k) for k in pair}
+    effective = {k: source_value(k) if k == key else runtime_config.get(k) for k in pair}
     if effective[pair[0]] > effective[pair[1]]:
         raise HTTPException(
             status_code=400,

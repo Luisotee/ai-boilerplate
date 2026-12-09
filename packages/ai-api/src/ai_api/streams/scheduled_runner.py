@@ -469,6 +469,7 @@ async def _agent_reply(job: _Job, now: datetime) -> tuple[str, list | None] | No
     from ..agent import AgentDeps, get_ai_response
     from ..embeddings import create_embedding_service
     from ..formatting import markdown_to_whatsapp
+    from ..plugins import run_deps_extenders
 
     db = SessionLocal()
     http = httpx.AsyncClient(timeout=settings.whatsapp_client_timeout)
@@ -485,6 +486,7 @@ async def _agent_reply(job: _Job, now: datetime) -> tuple[str, list | None] | No
             job_id=f"scheduled:{job.run_id}",
             scheduled_run=True,
         )
+        await run_deps_extenders({}, deps)
         reply = ""
         async for token in get_ai_response(agent_prompt(job, now), None, agent_deps=deps):
             reply += token

@@ -36,7 +36,7 @@ class PromptSection:
     default: str
 
 
-PROMPT_SECTIONS: tuple[PromptSection, ...] = (
+PROMPT_SECTIONS: list[PromptSection] = [
     PromptSection(
         "identity",
         "Identity",
@@ -81,7 +81,7 @@ sent as a separate message. Aim for 2-3 bursts. Keep lists, code blocks and
 single-thought answers as one message; never put --- inside a list or code block.""",
     ),
     PromptSection("operator", "Operator instructions", ""),
-)
+]
 
 SECTIONS_BY_KEY: dict[str, PromptSection] = {s.key: s for s in PROMPT_SECTIONS}
 
@@ -102,8 +102,51 @@ def compose(texts: Iterable[str]) -> str:
 
 
 #: The composed code default (every section's default).
-DEFAULT_SYSTEM_PROMPT = compose(s.default for s in PROMPT_SECTIONS)
-DEFAULT_PROMPT_HASH = section_hash(DEFAULT_SYSTEM_PROMPT)
+def default_system_prompt() -> str:
+    """The composed code default: every section's default, joined the model's way.
+
+    A function, not a constant, because a plugin may replace, add or drop a
+    section at load time and the whole-prompt override must be checked against
+    the live default.
+    """
+    return compose(s.default for s in PROMPT_SECTIONS)
+
+
+def default_prompt_hash() -> str:
+    """sha256 of the live composed default (what a whole-prompt override records)."""
+    return section_hash(default_system_prompt())
+
+
+def add_prompt_section(section: PromptSection, *, after: str | None = None) -> None:
+    """Insert/replace a section in the live list (a plugin's prompt hook).
+
+    Replacing a key keeps its position and swaps the title and body. A new key
+    is inserted after ``after`` (default: before ``operator``).
+    """
+    existing = SECTIONS_BY_KEY.get(section.key)
+    if existing is not None:
+        idx = PROMPT_SECTIONS.index(existing)
+        PROMPT_SECTIONS[idx] = section
+        SECTIONS_BY_KEY[section.key] = section
+        return
+    if after is None:
+        anchor_key, offset = "operator", 0
+    else:
+        anchor_key, offset = after, 1
+    anchor = SECTIONS_BY_KEY.get(anchor_key)
+    if anchor is not None:
+        idx = PROMPT_SECTIONS.index(anchor)
+        PROMPT_SECTIONS.insert(idx + offset, section)
+    else:
+        PROMPT_SECTIONS.append(section)
+    SECTIONS_BY_KEY[section.key] = section
+
+
+def drop_prompt_section(key: str) -> None:
+    """Remove a section from the live list (a plugin's prompt hook)."""
+    section = SECTIONS_BY_KEY.pop(key, None)
+    if section is not None:
+        PROMPT_SECTIONS.remove(section)
 
 
 @dataclass(frozen=True)
@@ -188,7 +231,7 @@ def resolve_prompt(overrides: Mapping[str, Any]) -> ResolvedPrompt:
     whole = WholeOverride()
     row = overrides.get(WHOLE_OVERRIDE_KEY)
     if row is not None:
-        fresh = row.base_hash == DEFAULT_PROMPT_HASH and bool(row.content)
+        fresh = row.base_hash == default_prompt_hash() and bool(row.content)
         whole = WholeOverride(
             active=fresh, stale=not fresh, content=row.content, updated_at=row.updated_at
         )
@@ -217,6 +260,12 @@ def warn_on_stale(resolved: ResolvedPrompt, overrides: Mapping[str, Any]) -> Non
             "saved, so the code text applies. Re-apply or discard it in FleetView "
             "(PUT/DELETE /admin/prompt/sections/{key})."
         )
+
+
+#: Core-only prompt, captured at import before any plugin adds sections. Kept for
+#: callers that read the module constant; use ``default_system_prompt()`` at runtime.
+DEFAULT_SYSTEM_PROMPT = default_system_prompt()
+DEFAULT_PROMPT_HASH = section_hash(DEFAULT_SYSTEM_PROMPT)
 
 
 def load_resolved_prompt(db) -> ResolvedPrompt:

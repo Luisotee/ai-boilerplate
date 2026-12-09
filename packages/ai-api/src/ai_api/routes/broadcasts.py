@@ -42,6 +42,7 @@ from ..database import (
 )
 from ..deps import limiter
 from ..logger import logger
+from ..plugins import broadcast_observers
 from ..runtime_config import runtime_config
 from ..schemas import (
     BroadcastCounts,
@@ -574,6 +575,17 @@ def _transition(
         raise HTTPException(status_code=500, detail="Internal server error") from e
     db.refresh(broadcast)
     logger.info("Broadcast %s -> %s", broadcast_id, to)
+    if to == "cancelled":
+        # An owning plugin may keep a ledger or cancel its own pending work.
+        for observer in broadcast_observers():
+            try:
+                if observer.owns(db, broadcast_id):
+                    observer.on_cancel(db, broadcast_id)
+                    db.commit()
+                    break
+            except Exception:
+                db.rollback()
+                logger.error("Broadcast %s: plugin on_cancel failed", broadcast_id, exc_info=True)
     return _broadcast_payload(db, broadcast)
 
 

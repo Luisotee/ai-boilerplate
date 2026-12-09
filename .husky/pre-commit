@@ -1,6 +1,8 @@
 STAGED=$(git diff --cached --name-only --diff-filter=ACMR)
 [ -z "$STAGED" ] && exit 0
 
+[ -d bots ] && python3 scripts/check_bots_only.py
+
 pnpm format
 
 # Re-stage ONLY files that were already staged. Never blanket-add untracked

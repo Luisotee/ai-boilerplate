@@ -36,6 +36,13 @@ async def get_ai_response(
     The run's tool calls land on ``agent_deps.tool_trace`` (``tool_trace.py``)
     for the caller to save with the reply, unless ``history_tool_results`` is off.
     """
+    # Guard: a caller that did not boot through main.py/run_stream_worker (a
+    # script, a direct import) still gets the plugin's tools and hook helpers.
+    # Idempotent and a no-op after the first load.
+    from ..plugins import load_plugin
+
+    load_plugin()
+
     all_images = []
     if image_data is not None and image_mimetype is not None:
         all_images.append((image_data, image_mimetype))

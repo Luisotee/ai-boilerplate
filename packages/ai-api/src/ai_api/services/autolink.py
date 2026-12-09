@@ -239,6 +239,10 @@ def try_autolink(
         move_opt_outs(db, telegram_user.id, whatsapp_user.id)
         # Group tasks it scheduled from private keep re-checking their creator.
         repoint_created_from(db, telegram_user.id, whatsapp_user.id)
+        from ..plugins import on_user_merge_hooks
+
+        for hook in on_user_merge_hooks():
+            hook(db, whatsapp_user, telegram_user)
         db.delete(telegram_user)  # cascade clears messages/prefs/core_memory
         db.commit()
     except Exception:

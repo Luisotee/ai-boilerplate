@@ -4,6 +4,13 @@ from .instrument import setup_instrumentation  # isort: skip
 
 setup_instrumentation("ai-api")
 
+# Load the bot plugin before anything imports the agent, so its routers,
+# commands, settings and prompt sections are in place when the app is built.
+# No-op when BOT is empty (the core runs standalone).
+from .plugins import active, load_plugin  # isort: skip
+
+load_plugin()
+
 import asyncio
 import hmac
 from contextlib import asynccontextmanager
@@ -91,6 +98,10 @@ async def lifespan(app: FastAPI):
 
     # Start periodic expired-document cleanup
     cleanup_task = asyncio.create_task(_cleanup_loop())
+
+    # Plugin startup hooks (registry may be empty).
+    for hook in active().startup_hooks():
+        await hook()
     # What this process loaded, for GET /admin/processes (never raises).
     heartbeat_task = asyncio.create_task(run_heartbeat(await get_arq_redis(), "api"))
 
@@ -131,6 +142,13 @@ async def lifespan(app: FastAPI):
             pass
     await close_arq_redis()
     logger.info("✅ Redis connection pool closed")
+
+    # Plugin shutdown hooks, after core cleanup.
+    for hook in active().shutdown_hooks():
+        try:
+            await hook()
+        except Exception:
+            logger.exception("plugin shutdown hook failed")
 
 
 app = FastAPI(
@@ -211,9 +229,11 @@ app.openapi = custom_openapi  # type: ignore[method-assign]
 
 # --- Security Middleware ---
 
-_AUTH_EXEMPT_PREFIXES = ("/health",) + (
-    ("/docs", "/redoc", "/openapi.json") if settings.api_docs_enabled else ()
+_AUTH_EXEMPT_PREFIXES = ["/health"] + (
+    ["/docs", "/redoc", "/openapi.json"] if settings.api_docs_enabled else []
 )
+for _plugin_router, _exempt in active().routers():
+    _AUTH_EXEMPT_PREFIXES.extend(_exempt)
 
 
 def _is_auth_exempt(path: str) -> bool:
@@ -277,6 +297,8 @@ app.add_exception_handler(
     ),
 )
 app.add_middleware(SlowAPIMiddleware)
+for _mw_cls, _mw_opts in active().middlewares():
+    app.add_middleware(_mw_cls, **_mw_opts)
 app.add_exception_handler(OpenAIError, lambda req, exc: openai_error_response(exc))
 
 # --- Register Routers ---
@@ -295,3 +317,8 @@ app.include_router(bug_reports_router)
 app.include_router(scheduled_sends_router)
 app.include_router(scheduled_tasks_router)
 app.include_router(openai_router)
+
+# Plugin routers, after the core ones (the plugin may shadow nothing; a new
+# prefix is safe). Their auth-exempt prefixes were added above.
+for _plugin_router, _exempt in active().routers():
+    app.include_router(_plugin_router)

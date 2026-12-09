@@ -30,6 +30,15 @@ async def tick(http: httpx.AsyncClient, in_flight: dict[uuid.UUID, asyncio.Task]
             del in_flight[run_id]
     now = utcnow()
     await asyncio.to_thread(runner.fire_due, now)
+    from ..plugins import system_sends
+
+    for system in system_sends().values():
+        try:
+            await system.tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.error("System send tick failed", exc_info=True)
     await asyncio.to_thread(runner.expire_stale_runs, now)
     for run_id in await asyncio.to_thread(runner.claimable_run_ids, now):
         if len(in_flight) >= MAX_PREPARING:

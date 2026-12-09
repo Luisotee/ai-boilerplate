@@ -10,16 +10,33 @@ WORKDIR /app
 # Default: false — LlamaParse is the primary parser and doesn't need Docling.
 # Set INSTALL_DOCLING=true to bundle Docling as a local fallback.
 ARG INSTALL_DOCLING=false
+# Set BOT=<name> to build the image for bots/<name> instead of core.
+ARG BOT=
 
-# Copy dependency files and source (needed for package build)
-COPY pyproject.toml uv.lock README.md ./
-COPY src ./src
+# Build context is the repo root (see docker-compose.yml). The allowlist in
+# Dockerfile.dockerignore keeps only the core and the selected bot's src/lock.
+WORKDIR /app
+RUN mkdir -p /app/packages/ai-api /app/bots
+COPY packages/ai-api/pyproject.toml packages/ai-api/uv.lock packages/ai-api/README.md /app/packages/ai-api/
+COPY packages/ai-api/src /app/packages/ai-api/src
 
-# Install dependencies, conditionally including the [docling] extra
-RUN if [ "$INSTALL_DOCLING" = "true" ]; then \
-      uv sync --frozen --no-dev --extra docling; \
+# Copy the selected bot (if any) from the filtered context. The mount is the
+# whole context, so a checkout without bots/ still builds.
+RUN --mount=type=bind,target=/ctx \
+    if [ -n "$BOT" ]; then \
+      mkdir -p /app/bots && cp -a "/ctx/bots/$BOT" "/app/bots/$BOT"; \
+    fi
+
+# Install dependencies. The bot pyproject pulls ai-api from ../../packages/ai-api.
+RUN if [ "$BOT" != "" ]; then \
+      PROJECT=/app/bots/$BOT; \
     else \
-      uv sync --frozen --no-dev; \
+      PROJECT=/app/packages/ai-api; \
+    fi; \
+    if [ "$INSTALL_DOCLING" = "true" ]; then \
+      UV_PROJECT_ENVIRONMENT=/app/.venv uv sync --frozen --no-dev --extra docling --project "$PROJECT"; \
+    else \
+      UV_PROJECT_ENVIRONMENT=/app/.venv uv sync --frozen --no-dev --project "$PROJECT"; \
     fi
 
 # Stage 2: Runtime
@@ -65,11 +82,11 @@ WORKDIR /app
 
 # Code and dependencies stay root-owned (read-only for appuser)
 COPY --from=builder /app/.venv /app/.venv
-COPY src ./src
+COPY --from=builder /app/packages/ai-api/src /app/packages/ai-api/src
+COPY --from=builder /app/bots /app/bots
 
 # Set environment variables
 ENV PATH="/app/.venv/bin:$PATH"
-ENV PYTHONPATH="/app/src"
 ENV PYTHONUNBUFFERED=1
 ENV HOME=/home/appuser
 ENV HF_HOME=/home/appuser/.cache/huggingface

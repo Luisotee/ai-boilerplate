@@ -23,6 +23,8 @@ def find_send(db: Session, number: int) -> ScheduledSend | None:
 
 def can_reach(send: ScheduledSend, user: User) -> bool:
     """Whether ``send``'s audience can include this chat (bare ``/broadcast`` lists only those)."""
+    from ..plugins import region_provider
+
     is_group = user.conversation_type == "group"
     if send.audience == "private" and is_group:
         return False
@@ -31,6 +33,10 @@ def can_reach(send: ScheduledSend, user: User) -> bool:
     if send.audience == "chats":
         jids = set(send.chat_jids or [])
         return bool({user.whatsapp_jid, user.telegram_jid} & jids)
+    provider = region_provider()
+    regions = getattr(send, "regions", None)
+    if provider is not None and regions:
+        return any(provider.can_reach(send, user, region) for region in regions)
     return True
 
 

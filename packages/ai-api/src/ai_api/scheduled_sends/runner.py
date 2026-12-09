@@ -356,7 +356,11 @@ def _plan(snap: SendSnapshot, platforms: list[str], cloud_up: bool, now: datetim
 
 
 async def write_texts(
-    snap: SendSnapshot, targets: list[Target], http_client: httpx.AsyncClient
+    snap: SendSnapshot,
+    targets: list[Target],
+    http_client: httpx.AsyncClient,
+    *,
+    run_id: uuid.UUID | None = None,
 ) -> tuple[list[ScheduledSendRunText], int]:
     """Prompt sends: one agent run per chat type in the audience. Returns (texts, ok slices)."""
     slices: dict[str, list[Target]] = {}
@@ -368,7 +372,10 @@ async def write_texts(
     async def one(chat_type):
         async with gate:
             return chat_type, await generate_text(
-                content=snap.content, chat_type=chat_type, http_client=http_client
+                content=snap.content,
+                chat_type=chat_type,
+                http_client=http_client,
+                run_id=str(run_id) if run_id is not None else None,
             )
 
     rows: list[ScheduledSendRunText] = []
@@ -481,6 +488,13 @@ async def prepare_run(run_id: uuid.UUID, token: datetime, http_client: httpx.Asy
     if snap.status == "cancelled":
         await asyncio.to_thread(finish_run, run_id, token, CANCELLED, "send_cancelled")
         return CANCELLED
+    from ..plugins import region_provider, system_sends
+
+    system = system_sends().get(getattr(snap, "system_key", None) or "")
+    if system is not None:
+        # A plugin's system send owns the whole run: it prepares and hands over.
+        await system.prepare(str(run_id), token, http_client)
+        return DELIVERING
     now = utcnow()
     platforms, cloud_up = await resolve_platforms(snap.platforms)
     if not platforms:
@@ -488,10 +502,18 @@ async def prepare_run(run_id: uuid.UUID, token: datetime, http_client: httpx.Asy
         return FAILED
     targets, audience = await asyncio.to_thread(_plan, snap, platforms, cloud_up, now)
 
+    provider = region_provider()
+    if provider is not None:
+        db = SessionLocal()
+        try:
+            await provider.assign(db, snap, targets, http_client)
+        finally:
+            db.close()
+
     texts: list[ScheduledSendRunText] = []
     broadcast_text = snap.content
     if snap.content_type == "prompt":
-        texts, ok = await write_texts(snap, targets, http_client)
+        texts, ok = await write_texts(snap, targets, http_client, run_id=run_id)
         if texts and not ok:
             await asyncio.to_thread(_save_texts, run_id, texts)
             await asyncio.to_thread(finish_run, run_id, token, FAILED, SKIP_GENERATION_FAILED)

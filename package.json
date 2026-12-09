@@ -19,6 +19,8 @@
     "format": "prettier --write packages/whatsapp-client/src packages/whatsapp-cloud/src packages/telegram-client/src && cd packages/ai-api && uv run ruff format --config pyproject.toml . ../../scripts",
     "format:check": "prettier --check packages/whatsapp-client/src packages/whatsapp-cloud/src packages/telegram-client/src && cd packages/ai-api && uv run ruff format --config pyproject.toml . ../../scripts --check",
     "check:rules": "python3 scripts/check_rule_sizes.py",
+    "check:boot": "python3 scripts/check_boot.py",
+    "check:bots": "python3 scripts/check_bots_only.py --branch",
     "prepare": "husky"
   },
   "keywords": [],
