@@ -510,7 +510,9 @@ services:
       resources:
         limits:
           pids: 128
-          memory: 64M
+          # Alloy holds a WAL for 4 remote-written scrape jobs; 64M made it
+          # OOM-restart in a loop, 256M leaves headroom for Go's GC.
+          memory: 256M
           cpus: '0.15'
 
 volumes:

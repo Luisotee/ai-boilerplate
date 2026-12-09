@@ -157,8 +157,14 @@ export async function handleTextMessage(
 
     // A truncated answer reads as a complete one — tell the user it stopped.
     if (partial) {
+      // Separate trys: a chat that rejects the ❌ reaction must still get the
+      // notice, so a truncated answer never silently reads as a complete one.
       try {
         await graphApi.sendReaction(to, messageId, '❌');
+      } catch (reactionError) {
+        logger.warn({ error: reactionError, to }, 'Failed to send failure reaction');
+      }
+      try {
         await graphApi.sendText(to, locale.partialDelivery);
       } catch (noticeError) {
         logger.warn({ error: noticeError, to }, 'Failed to send partial-delivery notice');
@@ -190,9 +196,9 @@ export async function handleTextMessage(
     // fetch only later by webhook, so the text fallback could not run). Never throws.
     if (replyMedia) {
       await sendReplyMedia(replyMedia.jobId, replyMedia.media, {
-        image: (buffer, item) => {
+        image: async (buffer, item) => {
+          await graphApi.sendImage(to, buffer, item.mimetype, item.caption || undefined);
           messagesSent.inc({ type: 'image' });
-          return graphApi.sendImage(to, buffer, item.mimetype, item.caption || undefined);
         },
         text: (fallback) => graphApi.sendText(to, fallback),
       });

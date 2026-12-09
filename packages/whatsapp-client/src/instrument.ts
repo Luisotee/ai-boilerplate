@@ -9,12 +9,29 @@ const dsn = process.env.SENTRY_DSN_NODE;
  * sampled transaction.
  */
 function scrubRequest<
-  T extends { request?: { data?: unknown; query_string?: unknown; cookies?: unknown } },
+  T extends {
+    request?: {
+      data?: unknown;
+      query_string?: unknown;
+      cookies?: unknown;
+      headers?: Record<string, string>;
+    };
+  },
 >(event: T): T {
   if (event.request) {
     delete event.request.data;
     delete event.request.query_string;
     delete event.request.cookies;
+    // /metrics takes the API key as a Bearer token and the other routes take
+    // X-API-Key; strip both so a key never rides along in an error event.
+    if (event.request.headers) {
+      for (const key of Object.keys(event.request.headers)) {
+        const lower = key.toLowerCase();
+        if (lower === 'authorization' || lower === 'proxyauthorization' || lower === 'x-api-key') {
+          delete event.request.headers[key];
+        }
+      }
+    }
   }
   return event;
 }

@@ -11,7 +11,7 @@ import {
   getMediaId,
   getDocumentFilename,
 } from '../utils/message.js';
-import type { WebhookBody } from '../utils/message.js';
+import type { WebhookBody, WebhookLocationMessage } from '../utils/message.js';
 import { WebhookBodySchema } from '../schemas/webhook.js';
 import { sendReaction, sendText, sendTypingIndicator } from '../services/graph-api.js';
 import { handleTextMessage } from '../handlers/text.js';
@@ -168,6 +168,36 @@ async function passesWhitelist(senderPhone: string): Promise<boolean> {
  * Process incoming webhook messages asynchronously.
  * This runs after the 200 response has been sent to Meta.
  */
+interface ParsedLocation {
+  latitude: number;
+  longitude: number;
+  label: string;
+}
+
+/**
+ * A pin Meta accepts but the AI API cannot use: absent or non-numeric
+ * coordinates, or outside the valid ranges. Returns undefined so the caller
+ * neither shows a typing indicator nor forwards a location it would drop.
+ */
+function parseLocation(location: WebhookLocationMessage | undefined): ParsedLocation | undefined {
+  if (!location) return undefined;
+  const latitude = Number(location.latitude);
+  const longitude = Number(location.longitude);
+  if (
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    Math.abs(latitude) > 90 ||
+    Math.abs(longitude) > 180
+  ) {
+    return undefined;
+  }
+  return {
+    latitude,
+    longitude,
+    label: [location.name, location.address].filter(Boolean).join(' — '),
+  };
+}
+
 async function processWebhookMessages(body: WebhookBody): Promise<void> {
   const extracted = extractMessages(body);
 
@@ -181,6 +211,10 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
     const senderName = getSenderName(contact);
     const messageId = message.id;
     messagesReceived.inc({ type: message.type, conversation_type: 'private' });
+
+    // Parse a location up front so the typing indicator only fires for a pin
+    // that will actually be forwarded (an invalid one is silently skipped).
+    const location = message.type === 'location' ? parseLocation(message.location) : undefined;
 
     // Whitelist check: skip non-whitelisted phones
     if (!(await passesWhitelist(senderPhone))) {
@@ -202,7 +236,7 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
       message.type === 'image' ||
       message.type === 'audio' ||
       message.type === 'document' ||
-      message.type === 'location'
+      location !== undefined
     ) {
       await sendTypingIndicator(messageId);
     }
@@ -278,20 +312,10 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
         case 'location': {
           // The marker goes to history; the coordinates travel separately so the
           // AI API can attach them to a report without trusting the model.
-          const loc = message.location;
-          const latitude = Number(loc?.latitude);
-          const longitude = Number(loc?.longitude);
-          if (
-            loc &&
-            Number.isFinite(latitude) &&
-            Number.isFinite(longitude) &&
-            Math.abs(latitude) <= 90 &&
-            Math.abs(longitude) <= 180
-          ) {
-            const label = [loc.name, loc.address].filter(Boolean).join(' — ');
-            const coords = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
-            const marker = label
-              ? `[${locale.locationLabel}: ${coords} — ${label}]`
+          if (location) {
+            const coords = `${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)}`;
+            const marker = location.label
+              ? `[${locale.locationLabel}: ${coords} — ${location.label}]`
               : `[${locale.locationLabel}: ${coords}]`;
             await handleTextMessage(
               senderPhone,
@@ -301,7 +325,7 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
               undefined,
               undefined,
               {
-                location: { latitude, longitude },
+                location: { latitude: location.latitude, longitude: location.longitude },
               }
             );
           }

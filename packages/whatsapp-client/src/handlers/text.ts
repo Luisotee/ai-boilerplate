@@ -204,8 +204,14 @@ export async function handleTextMessage(
 
     // A truncated answer reads as a complete one — tell the user it stopped.
     if (partial) {
+      // Separate trys: a chat that rejects the ❌ reaction must still get the
+      // notice, so a truncated answer never silently reads as a complete one.
       try {
         await sendFailureReaction(msg);
+      } catch (reactionError) {
+        logger.warn({ error: reactionError, whatsappJid }, 'Failed to send failure reaction');
+      }
+      try {
         await sendSerialized(whatsappJid, { text: locale.partialDelivery });
       } catch (noticeError) {
         logger.warn({ error: noticeError, whatsappJid }, 'Failed to send partial-delivery notice');
@@ -240,13 +246,13 @@ export async function handleTextMessage(
     // Images last, through the per-chat send queue. Never throws.
     if (replyMedia) {
       await sendReplyMedia(replyMedia.jobId, replyMedia.media, {
-        image: (buffer, item) => {
-          messagesSent.inc({ type: 'image' });
-          return sendSerialized(whatsappJid, {
+        image: async (buffer, item) => {
+          await sendSerialized(whatsappJid, {
             image: buffer,
             mimetype: item.mimetype,
             caption: item.caption || undefined,
           });
+          messagesSent.inc({ type: 'image' });
         },
         text: (fallback) => sendSerialized(whatsappJid, { text: fallback }),
       });

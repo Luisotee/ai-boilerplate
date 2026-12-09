@@ -197,8 +197,14 @@ export async function handleTextMessage(
 
     // A truncated answer reads as a complete one — tell the user it stopped.
     if (partial) {
+      // Separate trys: a chat that rejects the ❌ reaction must still get the
+      // notice, so a truncated answer never silently reads as a complete one.
       try {
         await telegramApi.sendReaction(chatId, messageId, '❌');
+      } catch (reactionError) {
+        logger.warn({ error: reactionError, jid }, 'Failed to send failure reaction');
+      }
+      try {
         await ctx.reply(locale.partialDelivery);
       } catch (noticeError) {
         logger.warn({ error: noticeError, jid }, 'Failed to send partial-delivery notice');
