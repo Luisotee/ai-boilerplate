@@ -21,6 +21,8 @@ An unknown `BOT` raises. It is called in `main.py` (after `setup_instrumentation
 - `tool_trace.RESULT_TOOLS` / `READ_TOOLS` / `WRITE_RESULT_TOOLS`;
 - `effective_prompt._HOOK_HELPERS`.
 
+**Sync or async is checked at registration.** Hooks core awaits (startup/shutdown, commands, chat interceptors, tool filters, reply post-processors, worker tasks and startups, system-send `prepare`/`tick`) must be `async def` (a `functools.partial` of one or a `functools.wraps` decorator over one is fine; a lambda or hand-rolled sync wrapper returning a coroutine is not, unless marked with `inspect.markcoroutinefunction`). Hooks core calls directly (redactors, edit guards, broadcast filters, scheduled-send text checks, weekly-recap summaries, `on_user_merge`/`on_user_clean`) must be plain `def`; a deps extender may be either, since core awaits an awaitable result. A mismatch raises `TypeError` in `setup()`, so `check_boot` fails instead of the hook failing on every call.
+
 ### Group 1: Models
 
 - `reg.models(module)`: importing the module registers its tables on core `Base`.
