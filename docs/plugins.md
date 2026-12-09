@@ -32,7 +32,7 @@ An unknown `BOT` raises. It is called in `main.py` (after `setup_instrumentation
 
 - `reg.settings(specs, source: BaseSettings)` appends to `REGISTRY`. `runtime_config.get(key)` falls back to `getattr(source, key)` for these keys. A duplicate key raises.
 - `reg.defaults(**values)` sets a core setting only when it is not in `settings.model_fields_set` (env wins), then re-runs the core validators.
-- `reg.texts(locale, {key: text})` overrides locale keys.
+- `reg.texts(locale, {key: text})` overrides locale keys. It is read by the locale catalog (`ai_api/locale.py`, added in a later change); until that module is present the call is a no-op.
 
 ### Group 3: Routes and lifecycle
 
@@ -63,7 +63,7 @@ reg.alias(alias, target)        # "/avisos" -> "/broadcast"; "/memories desfazer
 
 - **Names** may have two words. Dispatch picks the longest registered prefix, then passes the rest as `args`.
 - **`admin_only`** keeps the fail-closed rule: in a group, `is_group_admin is not True` is refused.
-- **Help** lists registered commands by `help_key`.
+- **Help** lists registered commands by `help_key` once the localized help reads it (a later change); the static help text does not yet include plugin commands.
 - **`parse_and_execute`** becomes async. Its callers are `routes/chat.py` and `routes/openai_compat.py:239`.
 
 ### Group 5: Chat interceptors, redactors, job ext
@@ -109,7 +109,6 @@ reg.edit_guard(fn: Callable[[str], bool])  # True = refuse this edit
 - `reg.prompt_section(PromptSection, *, after=None)`: replaces by key (body and title), otherwise inserts after `after` (default: before `operator`). `reg.drop_prompt_section(key)`.
 - Instruction hooks use `@instruction_hook(title)` in a plugin module. `reg.hook_helpers(module)`.
 - `AgentDeps.ext: dict[str, Any]`. `reg.deps_extender(fn(job_ext: Mapping[str,str], deps) -> None)` runs in `process_chat_job_direct`, sync `/chat`, `scheduled_runner` and `scheduled_sends/agent_run.generate_text` (`job_ext` there holds `scheduled_send_run_id` and `region`).
-- Core hooks honour `deps.ext.get("skip_hooks", frozenset())` (hook titles).
 
 ### Group 7: Reply post-processors
 
@@ -142,7 +141,7 @@ Core applies the returned `media` and `tool_calls`. Plugins call `ai_api.service
   - `owns(db, broadcast_id) -> bool`: when True, after the user-deleted check, core bypasses `broadcast_opt_out`, `ScheduledSendOptOut`, `whitelist_filter`, the Cloud window and `unknown_client`, and uses only the observer's two answers below.
   - `still_wanted(db, broadcast_id, recipient) -> str | None` (a skip `error_code`).
   - `send_deadline(db, broadcast_id) -> datetime | None`.
-  - `record_outcome(db, broadcast_id, user, address, status, error_code, text_sent)`: `text_sent` only when sent, in the same commit as `_record`.
+  - `record_outcome(db, broadcast_id, user, address, status, error_code, history_text)`: `broadcast_id` is a `uuid.UUID`, `status` is `str | None`, and `history_text` is the sent text or `None`; runs in the same commit as `_record`.
   - `on_cancel(db, broadcast_id)`: called from `routes/broadcasts.py _transition`.
 
 **Scheduled sends:**
@@ -154,7 +153,7 @@ Core applies the returned `media` and `tool_calls`. Plugins call `ai_api.service
   - `can_reach(send, user, region) -> bool`: used by `opt_out`.
   - `placeholder: str` (e.g. `"{regiao}"`).
   - `missing_region_hint: str | None`: used by the scheduled-task notice.
-- `reg.system_send(key, *, prepare: async fn(run_id, token, http_client), tick: async fn(), timeout: float)`. `runner.prepare_run` calls `prepare` for a send whose `system_key == key`, after the cancelled check. The scheduled-send scheduler tick calls `tick()` after `fire_due`.
+- `reg.system_send(key, *, prepare: async fn(run_id, token: datetime, http_client), tick: async fn(), timeout: float)`. `runner.prepare_run` calls `prepare` for a send whose `system_key == key`, after the cancelled check. The scheduled-send scheduler tick calls `tick()` after `fire_due`.
 - `reg.scheduled_send_text_check(fn(text) -> list[str])`: its problems join `agent_run.problems`, which drives the rewrite loop (`t("sched_agent.rewrite")`).
 - `reg.weekly_recap_summary(fn(db) -> WeeklyRecapSummary | None)`: replaces core's disabled card in `routes/scheduled_sends._weekly_recap`.
 

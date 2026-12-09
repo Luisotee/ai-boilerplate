@@ -21,6 +21,7 @@ import asyncio
 import importlib
 import inspect
 import sys
+import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -109,24 +110,24 @@ class ReplyDraft:
 class BroadcastObserver(Protocol):
     """A bot that owns a broadcast end to end, bypassing core routing rules."""
 
-    def owns(self, db: Session, broadcast_id: str) -> bool: ...
+    def owns(self, db: Session, broadcast_id: uuid.UUID) -> bool: ...
 
-    def still_wanted(self, db: Session, broadcast_id: str, recipient: Any) -> str | None: ...
+    def still_wanted(self, db: Session, broadcast_id: uuid.UUID, recipient: Any) -> str | None: ...
 
-    def send_deadline(self, db: Session, broadcast_id: str) -> datetime | None: ...
+    def send_deadline(self, db: Session, broadcast_id: uuid.UUID) -> datetime | None: ...
 
     def record_outcome(
         self,
         db: Session,
-        broadcast_id: str,
+        broadcast_id: uuid.UUID,
         user: Any,
         address: str,
-        status: str,
+        status: str | None,
         error_code: str | None,
-        text_sent: bool,
+        history_text: str | None,
     ) -> None: ...
 
-    def on_cancel(self, db: Session, broadcast_id: str) -> None: ...
+    def on_cancel(self, db: Session, broadcast_id: uuid.UUID) -> None: ...
 
 
 @runtime_checkable
@@ -153,7 +154,7 @@ class RegionProvider(Protocol):
 class SystemSend:
     """A ``system_key`` send the runner prepares and the scheduler ticks."""
 
-    prepare: Callable[[str, str, Any], Awaitable[None]]
+    prepare: Callable[[str, datetime, Any], Awaitable[None]]
     tick: Callable[[], Awaitable[None]]
     timeout: float
 

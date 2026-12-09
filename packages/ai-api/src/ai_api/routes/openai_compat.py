@@ -233,9 +233,16 @@ async def _command_reply(db: Session, user: User, text: str) -> str | None:
         return await link_command_reply(
             db, get_redis_client, user, user.whatsapp_jid, "private", parts
         )
-    result = await parse_and_execute(
-        db, str(user.id), user.whatsapp_jid, text, conversation_type="private"
-    )
+    async with get_redis_client() as redis_client:
+        result = await parse_and_execute(
+            db,
+            str(user.id),
+            user.whatsapp_jid,
+            text,
+            conversation_type="private",
+            redis=redis_client,
+            sender_jid=user.whatsapp_jid,
+        )
     return result.text if result is not None else None
 
 
