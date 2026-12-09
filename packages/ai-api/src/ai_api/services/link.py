@@ -22,6 +22,7 @@ from redis.asyncio import Redis
 from sqlalchemy.orm import Session
 
 from ..database import User, is_telegram_jid
+from ..locale import t
 from ..logger import logger
 from ..scheduled_sends.opt_out import move_opt_outs
 from ..surfaces import WEB_JID_PREFIX, is_cli_jid
@@ -85,7 +86,13 @@ def platform_for_jid(jid: str) -> Platform:
     return "telegram" if is_telegram_jid(jid) else "whatsapp"
 
 
-_PLATFORM_NAMES = {"whatsapp": "WhatsApp", "telegram": "Telegram", "web": "the web app"}
+_PLATFORM_NAMES = {"whatsapp": "WhatsApp", "telegram": "Telegram"}
+
+
+def _platform_name(platform: Platform) -> str:
+    if platform == "web":
+        return t("link.platform_web")
+    return _PLATFORM_NAMES[platform]
 
 
 def _generate_code() -> str:
@@ -172,7 +179,7 @@ async def consume_link_code(
         return LinkResult(
             success=False,
             error=ERROR_LOCKED,
-            message="Too many failed link attempts. Please try again in a few minutes.",
+            message=t("link.locked"),
         )
     result = await _consume_link_code(db, redis, code, current_user_id, current_platform)
     if result.success:
@@ -197,8 +204,7 @@ def _invalid_code_result() -> LinkResult:
     return LinkResult(
         success=False,
         error=ERROR_INVALID_CODE,
-        message="That link code is invalid or has expired. "
-        "Run `/link` on the other platform to get a fresh code.",
+        message=t("link.invalid_code"),
     )
 
 
@@ -239,24 +245,21 @@ async def _consume_link_code(
         return LinkResult(
             success=False,
             error=ERROR_INVALID_CODE,
-            message="That link code is malformed. Try generating a new one.",
+            message=t("link.malformed"),
         )
 
     if source_user_id == current_user_id:
         return LinkResult(
             success=False,
             error=ERROR_SAME_USER,
-            message="You already used this code on the same platform. "
-            "Run `/link` on the OTHER platform to get a code, "
-            "then enter it here.",
+            message=t("link.same_platform"),
         )
 
     if source_platform == current_platform:
         return LinkResult(
             success=False,
             error=ERROR_SAME_PLATFORM,
-            message="Both sides of a link must be on different platforms "
-            "(WhatsApp, Telegram or the web app).",
+            message=t("link.same_platform_source"),
         )
 
     source = db.query(User).filter(User.id == source_user_id).first()
@@ -268,8 +271,7 @@ async def _consume_link_code(
         return LinkResult(
             success=False,
             error=ERROR_SOURCE_GONE,
-            message="The user that generated this code no longer exists. "
-            "Generate a new code and try again.",
+            message=t("link.source_gone"),
         )
 
     if "web" in (source_platform, current_platform):
@@ -287,8 +289,7 @@ async def _consume_link_code(
         return LinkResult(
             success=False,
             error=ERROR_ALREADY_LINKED,
-            message="One of these accounts is already linked. "
-            "Run `/unlink` on it first, then re-link.",
+            message=t("link.already_linked"),
         )
 
     # Identify whatsapp side and telegram side.
@@ -338,7 +339,7 @@ async def _consume_link_code(
         return LinkResult(
             success=False,
             error=ERROR_MERGE_FAILED,
-            message="Sorry, linking failed due to a database error. Please try again.",
+            message=t("link.failed"),
         )
 
     # Clean up Redis state (the code itself was taken by `_claim_code`).
@@ -350,7 +351,7 @@ async def _consume_link_code(
     )
     return LinkResult(
         success=True,
-        message="Linked successfully. Your WhatsApp and Telegram conversations now share the same memory.",
+        message=t("link.success"),
     )
 
 
@@ -368,8 +369,7 @@ def _merge_web_user(db: Session, web_user: User, kept: User) -> LinkResult:
         return LinkResult(
             success=False,
             error=ERROR_SAME_PLATFORM,
-            message="Both sides of a link must be on different platforms "
-            "(WhatsApp, Telegram or the web app).",
+            message=t("link.same_platform_source"),
         )
     try:
         kept.broadcast_opt_out = bool(kept.broadcast_opt_out or web_user.broadcast_opt_out)
@@ -389,15 +389,11 @@ def _merge_web_user(db: Session, web_user: User, kept: User) -> LinkResult:
         return LinkResult(
             success=False,
             error=ERROR_MERGE_FAILED,
-            message="Sorry, linking failed due to a database error. Please try again.",
+            message=t("link.failed"),
         )
     logger.info(f"Linked web user {web_user.whatsapp_jid} into row {kept.id}")
-    other = _PLATFORM_NAMES[platform_for_jid(kept.whatsapp_jid)]
-    return LinkResult(
-        success=True,
-        message=f"Linked successfully. The web app now shares your {other} "
-        "conversation and memory.",
-    )
+    other = _platform_name(platform_for_jid(kept.whatsapp_jid))
+    return LinkResult(success=True, message=t("link.success_web", other=other))
 
 
 async def link_command_reply(
@@ -416,55 +412,43 @@ async def link_command_reply(
     """
     command = parts[0].lower()
     if conversation_type == "group":
-        return "Linking is only available in private chats."
+        return t("link.private_only")
     if is_cli_jid(whatsapp_jid):
-        return "Linking isn't available in the terminal chat."
+        return t("link.no_terminal")
 
     if command == "/unlink":
         unlink_result = unlink(db, str(user.id))
         if unlink_result.db_error:
-            return "Sorry, unlinking failed due to a database error. Please try again."
+            return t("unlink.failed")
         if unlink_result.cleared:
-            return (
-                "Unlinked. Future messages on the other platform will start a fresh conversation."
-            )
-        return "No active link to remove."
+            return t("unlink.done")
+        return t("unlink.none")
 
     platform = platform_for_jid(whatsapp_jid)
     async with open_redis() as redis:
         if len(parts) >= 2:
             code = parts[1].strip()
             result = await consume_link_code(db, redis, code, str(user.id), platform)
-            return result.message or ("Linked successfully." if result.success else "Link failed.")
+            if result.message:
+                return result.message
+            return t("unlink.success") if result.success else t("unlink.link_failed")
         if is_already_linked(user):
             # Short-circuit: a fully-linked user generating a fresh code
             # produces a code that can't be redeemed (both JIDs resolve
             # to the same row, so consume_link_code hits ERROR_SAME_USER
             # with a misleading message). Tell them directly instead.
-            return (
-                "Your accounts are already linked. "
-                "Run `/unlink` first if you want to re-link. To add the web app, "
-                "send `/link` there and enter its code here."
-            )
+            return t("link.already_linked_hint")
         code = await generate_link_code(redis, str(user.id), platform)
     if platform == "web":
-        where = "On WhatsApp or Telegram"
-        note = (
-            "Note: this web conversation's history will be discarded; the app then "
-            "shares your WhatsApp/Telegram conversation and memory."
-        )
+        where = t("link.where_any")
+        note = t("link.web_history_note")
     else:
         other = "Telegram" if platform == "whatsapp" else "WhatsApp"
-        where = f"On {other} (or in the web app)"
-        note = "Note: any prior conversation history on the other platform will be discarded."
-    response_text = (
-        f"Your link code is `{code}`.\n\n{where}, send `/link {code}` within 10 minutes.\n\n{note}"
-    )
+        where = t("link.where_other", other=other)
+        note = t("link.other_history_note")
+    response_text = t("link.code", code=code, where=where, note=note)
     if platform == "telegram":
-        response_text += (
-            "\n\nTip: on Telegram you can also send `/linkphone` and share "
-            "your number instead of using a code."
-        )
+        response_text += t("link.telegram_tip")
     return response_text
 
 

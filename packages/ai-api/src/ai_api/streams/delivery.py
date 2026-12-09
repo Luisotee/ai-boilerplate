@@ -25,6 +25,7 @@ import httpx
 from redis.asyncio import Redis
 
 from ..config import get_whatsapp_api_key, get_whatsapp_client_url, settings
+from ..locale import t
 from ..logger import logger
 from ..queue.utils import get_job_media, get_job_metadata
 from ..surfaces import delivers_through_chat_client
@@ -35,7 +36,7 @@ from ..whatsapp import WhatsAppClient, create_whatsapp_client
 LATE_MARGIN_SECONDS = 10
 
 #: Sent instead of running a job that waited longer than CHAT_JOB_MAX_AGE_SECONDS.
-EXPIRED_JOB_NOTICE = "Sorry, I couldn't answer your message in time. Please send it again."
+EXPIRED_JOB_NOTICE = t("notice.expired")
 
 _DELIMITER_LINE_RE = re.compile(r"^---\s*$")
 

@@ -42,6 +42,7 @@ from ..config import get_whatsapp_api_key, get_whatsapp_client_url, settings
 from ..database import SessionLocal, find_user, save_message
 from ..kb_models import KnowledgeBaseDocument
 from ..llama_credits import check_applies, check_kb_credits, count_pdf_pages
+from ..locale import t
 from ..logger import logger
 from ..processing import ScannedPDFError, is_retriable_error, process_pdf_document
 from ..services.bug_reports import normalize_message, record_auto_report
@@ -60,7 +61,7 @@ from .manager import (
 MAINTENANCE_INTERVAL_SECONDS = 15.0
 
 # Error text stored on the document when its worker died mid-parse too often.
-INTERRUPTED_ERROR = "Processing was interrupted repeatedly (worker restarted or ran out of memory)."
+INTERRUPTED_ERROR = t("pdf.interrupted")
 
 
 def _reclaim_min_idle_ms() -> int:

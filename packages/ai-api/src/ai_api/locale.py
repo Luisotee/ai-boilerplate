@@ -162,6 +162,12 @@ _STRINGS: dict[str, dict[str, str]] = {
         "admin.refusal": "Only group administrators can use this command.",
         "cmd.unknown": "Unknown command '{command}'. Use /help to see the available commands.",
         # -- linking -------------------------------------------------------
+        "link.locked": "Too many failed link attempts. Please try again in a few minutes.",
+        "link.platform_web": "the web app",
+        "link.telegram_tip": (
+            "\n\nTip: on Telegram you can also send `/linkphone` and share your number "
+            "instead of using a code."
+        ),
         "link.invalid_code": (
             "That link code is invalid or has expired. Run `/link` on the other platform "
             "to get a fresh code."
@@ -217,6 +223,12 @@ _STRINGS: dict[str, dict[str, str]] = {
         "error.document_failed": (
             "Sorry, I couldn't process your document '{filename}'. Please try uploading it again."
         ),
+        "document.agent_prompt": (
+            "I have uploaded a document called '{filename}'. It is being processed in the "
+            "background and is not searchable yet. Acknowledge it briefly: I'll see a ✅ "
+            "reaction on my message when it's ready (❌ if it fails), and then I can ask "
+            "questions about it."
+        ),
         "document.ack": (
             "I have uploaded a document called '{filename}'. It is being processed; "
             "I'll let you know when it's ready."
@@ -228,10 +240,39 @@ _STRINGS: dict[str, dict[str, str]] = {
         "reply.image_link": "[Image couldn't be sent: {url}]",
         # -- traces --------------------------------------------------------
         "trace.tool_header": "Tool calls:",
+        "trace.result_not_kept": (
+            "(result not kept in the history; call the tool again if you need it)"
+        ),
+        "trace.call_made": (
+            "(called in this reply; the result was not kept in the history, see the reply. "
+            "Do not repeat it without a new request.)"
+        ),
+        "trace.result_omitted": "(result omitted: old reply; call the tool again if you need it)",
+        "trace.truncated": "…[truncated]",
+        "prompt.whole_override": "Whole prompt (override)",
         "trace.no_repeat": "Do not repeat it without a new request.)",
         "trace.override": "Whole prompt (override)",
         # -- scheduled sends ----------------------------------------------
         "sched.once": "Once",
+        "sched_agent.rules": (
+            "[AUTOMATIC TASK: SCHEDULED MESSAGE]\n"
+            "This is not a message from a person: it is a message the bot's operators "
+            "scheduled. The text you answer is sent to the chat exactly as it is.\n\n"
+            "Fixed rules (they take precedence over the instructions below):\n"
+            "1. Numbers, dates and facts come only from your tools in this run, or from "
+            "calculate on them. Never estimate or invent them.\n"
+            "2. If you can't write the message safely (the data you need failed or isn't "
+            "available), answer exactly {silent} and nothing else.\n"
+            "3. Answer only with the message text, no comments about the task, in at most "
+            "about 1500 characters, in the language the instructions are written in.\n"
+            '4. Chat markup only: *bold* with one asterisk, _italic_, lists with "- ". '
+            "No Markdown headings, tables or [text](url) links."
+        ),
+        "sched_agent.audience_group": "Audience: a group chat. Address the group, not one person.",
+        "sched_agent.audience_private": "Audience: a private chat with one person.",
+        "sched_agent.rewrite": (
+            "\n\nThe previous version was rejected: {found}. Write it again without that."
+        ),
         "sched_agent.silent": "SILENT",
         "sched_agent.silent_envio": "SILENT|SEM_ENVIO",
         # -- openai-compatible API ----------------------------------------
@@ -241,6 +282,10 @@ _STRINGS: dict[str, dict[str, str]] = {
         "openai.last_user": (
             "The last message must be a user message. Background tasks such as titles, "
             "tags, follow-ups, or autocomplete are not supported."
+        ),
+        "openai.background": (
+            "Background tasks (titles, tags, follow-ups, autocomplete) are not supported; "
+            "turn them off in your client."
         ),
         "openai.empty": "The message is empty.",
         "openai.too_long": "The message is too long (max {max} characters).",
@@ -254,6 +299,52 @@ _STRINGS: dict[str, dict[str, str]] = {
         # -- agent tools ---------------------------------------------------
         "tool.whatsapp.private_only": "This tool only works in a private chat.",
         "tool.whatsapp.not_found": "I couldn't find that WhatsApp contact.",
+        "tool.settings.send_toggle": (
+            "Pass enabled=false to stop scheduled message {number} or enabled=true to restart it."
+        ),
+        "tool.settings.announcements_toggle": (
+            "Pass enabled=true to receive announcements or enabled=false to stop them."
+        ),
+        "tool.settings.unknown_action": (
+            'Unknown action. Use "show", "tts", "stt" or "announcements".'
+        ),
+        "tool.settings.show_failed": "Failed to retrieve settings. Please try again.",
+        "tool.settings.invalid_language": "Invalid language code '{language}'. Available: {codes}",
+        "tool.settings.tts_on": "TTS enabled",
+        "tool.settings.tts_off": "TTS disabled",
+        "tool.settings.tts_language": "TTS language set to {language}",
+        "tool.settings.no_changes": (
+            "No changes specified. Provide 'enabled' and/or 'language' to update TTS settings."
+        ),
+        "tool.settings.tts_failed": "Failed to update TTS settings. Please try again.",
+        "tool.settings.stt_always": (
+            "Nothing changed: voice messages are always transcribed; transcription can't be "
+            'turned off. Pass language ({codes}) or "auto" to auto-detect.'
+        ),
+        "tool.settings.stt_auto": "STT language set to auto-detect.",
+        "tool.settings.invalid_language_stt": (
+            "Invalid language code '{language}'. Available: {codes}, auto"
+        ),
+        "tool.settings.stt_language": "STT language set to {language}.",
+        "tool.settings.stt_failed": "Failed to update STT settings. Please try again.",
+        "tool.settings.announcements_app": (
+            "Announcements are only sent on WhatsApp and Telegram, never to this app."
+        ),
+        "tool.settings.announcements_failed": (
+            "Failed to update the announcement setting. Please try again."
+        ),
+        "tool.settings.target_group": "this group",
+        "tool.settings.target_you": "you",
+        "tool.settings.ann_already_on": "Announcements were already on for {target}; nothing changed.",
+        "tool.settings.ann_on_again": (
+            "Announcements are on again for {target}. (/broadcast off stops them.)"
+        ),
+        "tool.settings.ann_already_off": (
+            "Announcements were already off for {target}; nothing changed."
+        ),
+        "tool.settings.ann_off": (
+            "Announcements are now off for {target}. (/broadcast on turns them back on.)"
+        ),
         # -- weather -------------------------------------------------------
         "weather.clear": "clear",
         "weather.cloudy": "cloudy",
@@ -418,6 +509,14 @@ _STRINGS: dict[str, dict[str, str]] = {
         "admin.refusal": "Apenas administradores do grupo podem usar este comando.",
         "cmd.unknown": "Comando desconhecido '{command}'. Use /help para ver os comandos disponíveis.",
         # -- linking -------------------------------------------------------
+        "link.locked": (
+            "Muitas tentativas de vinculação falharam. Tente novamente em alguns minutos."
+        ),
+        "link.platform_web": "o aplicativo web",
+        "link.telegram_tip": (
+            "\n\nDica: no Telegram você também pode enviar `/linkphone` e compartilhar "
+            "seu número em vez de usar um código."
+        ),
         "link.invalid_code": (
             "Esse código de vinculação é inválido ou expirou. Envie `/link` na outra "
             "plataforma para gerar um novo código."
@@ -484,6 +583,12 @@ _STRINGS: dict[str, dict[str, str]] = {
         "error.document_failed": (
             "Desculpe, não consegui processar seu documento '{filename}'. Tente enviá-lo novamente."
         ),
+        "document.agent_prompt": (
+            "Enviei um documento chamado '{filename}'. Ele está sendo processado em segundo "
+            "plano e ainda não é pesquisável. Confirme brevemente: vou ver uma reação ✅ na "
+            "minha mensagem quando estiver pronto (❌ se falhar), e então poderei fazer "
+            "perguntas sobre ele."
+        ),
         "document.ack": (
             "Recebi um documento chamado '{filename}'. Ele está sendo processado; aviso "
             "quando estiver pronto."
@@ -497,10 +602,45 @@ _STRINGS: dict[str, dict[str, str]] = {
         "reply.image_link": "[Não foi possível enviar a imagem: {url}]",
         # -- traces --------------------------------------------------------
         "trace.tool_header": "Chamadas de ferramentas:",
+        "trace.result_not_kept": (
+            "(resultado não mantido no histórico; chame a ferramenta novamente se precisar)"
+        ),
+        "trace.call_made": (
+            "(chamada nesta resposta; o resultado não foi mantido no histórico, veja a "
+            "resposta. Não repita sem um novo pedido.)"
+        ),
+        "trace.result_omitted": (
+            "(resultado omitido: resposta antiga; chame a ferramenta novamente se precisar)"
+        ),
+        "trace.truncated": "…[truncado]",
+        "prompt.whole_override": "Prompt completo (substituição)",
         "trace.no_repeat": "Não repita sem um novo pedido.)",
         "trace.override": "Prompt completo (substituição)",
         # -- scheduled sends ----------------------------------------------
         "sched.once": "Uma vez",
+        "sched_agent.rules": (
+            "[TAREFA AUTOMÁTICA: MENSAGEM AGENDADA]\n"
+            "Esta não é uma mensagem de uma pessoa: é uma mensagem agendada pelos "
+            "operadores do bot. O texto que você responder é enviado ao chat exatamente "
+            "como está.\n\n"
+            "Regras fixas (têm prioridade sobre as instruções abaixo):\n"
+            "1. Números, datas e fatos vêm apenas das suas ferramentas nesta execução, ou "
+            "de calculate sobre eles. Nunca estime ou invente.\n"
+            "2. Se não puder escrever a mensagem com segurança (os dados necessários "
+            "falharam ou não estão disponíveis), responda exatamente {silent} e nada mais.\n"
+            "3. Responda apenas com o texto da mensagem, sem comentários sobre a tarefa, "
+            "com no máximo cerca de 1500 caracteres, no idioma em que as instruções estão "
+            "escritas.\n"
+            "4. Apenas marcação de chat: *negrito* com um asterisco, _itálico_, listas com "
+            '"- ". Sem títulos Markdown, tabelas ou links [texto](url).'
+        ),
+        "sched_agent.audience_group": (
+            "Público: um chat de grupo. Dirija-se ao grupo, não a uma pessoa."
+        ),
+        "sched_agent.audience_private": "Público: um chat privado com uma pessoa.",
+        "sched_agent.rewrite": (
+            "\n\nA versão anterior foi rejeitada: {found}. Escreva novamente sem isso."
+        ),
         "sched_agent.silent": "SILENT",
         "sched_agent.silent_envio": "SILENT|SEM_ENVIO",
         # -- openai-compatible API ----------------------------------------
@@ -510,6 +650,10 @@ _STRINGS: dict[str, dict[str, str]] = {
         "openai.last_user": (
             "A última mensagem deve ser do usuário. Tarefas em segundo plano, como títulos, "
             "tags, follow-ups ou autocomplete, não são suportadas."
+        ),
+        "openai.background": (
+            "Tarefas em segundo plano (títulos, etiquetas, acompanhamentos, preenchimento "
+            "automático) não são suportadas; desative-as no seu cliente."
         ),
         "openai.empty": "A mensagem está vazia.",
         "openai.too_long": "A mensagem é longa demais (máximo de {max} caracteres).",
@@ -523,6 +667,53 @@ _STRINGS: dict[str, dict[str, str]] = {
         # -- agent tools ---------------------------------------------------
         "tool.whatsapp.private_only": "Esta ferramenta só funciona em conversa privada.",
         "tool.whatsapp.not_found": "Não encontrei esse contato do WhatsApp.",
+        "tool.settings.send_toggle": (
+            "Passe enabled=false para parar a mensagem agendada {number} ou enabled=true para "
+            "reiniciá-la."
+        ),
+        "tool.settings.announcements_toggle": (
+            "Passe enabled=true para receber avisos ou enabled=false para pará-los."
+        ),
+        "tool.settings.unknown_action": (
+            'Ação desconhecida. Use "show", "tts", "stt" ou "announcements".'
+        ),
+        "tool.settings.show_failed": ("Não consegui recuperar as configurações. Tente novamente."),
+        "tool.settings.invalid_language": (
+            "Código de idioma inválido '{language}'. Disponíveis: {codes}"
+        ),
+        "tool.settings.tts_on": "TTS ativado",
+        "tool.settings.tts_off": "TTS desativado",
+        "tool.settings.tts_language": "Idioma do TTS definido para {language}",
+        "tool.settings.no_changes": (
+            "Nenhuma mudança especificada. Informe 'enabled' e/ou 'language' para atualizar o TTS."
+        ),
+        "tool.settings.tts_failed": "Não consegui atualizar o TTS. Tente novamente.",
+        "tool.settings.stt_always": (
+            "Nada mudou: mensagens de voz são sempre transcritas; a transcrição não pode ser "
+            'desativada. Passe o idioma ({codes}) ou "auto" para detectar automaticamente.'
+        ),
+        "tool.settings.stt_auto": "Idioma do STT definido para detecção automática.",
+        "tool.settings.invalid_language_stt": (
+            "Código de idioma inválido '{language}'. Disponíveis: {codes}, auto"
+        ),
+        "tool.settings.stt_language": "Idioma do STT definido para {language}.",
+        "tool.settings.stt_failed": "Não consegui atualizar o STT. Tente novamente.",
+        "tool.settings.announcements_app": (
+            "Avisos só são enviados no WhatsApp e no Telegram, nunca para este aplicativo."
+        ),
+        "tool.settings.announcements_failed": (
+            "Não consegui atualizar a configuração de avisos. Tente novamente."
+        ),
+        "tool.settings.target_group": "este grupo",
+        "tool.settings.target_you": "você",
+        "tool.settings.ann_already_on": "Os avisos já estavam ativos para {target}; nada mudou.",
+        "tool.settings.ann_on_again": (
+            "Os avisos estão ativos novamente para {target}. (/broadcast off os para.)"
+        ),
+        "tool.settings.ann_already_off": "Os avisos já estavam desativados para {target}; nada mudou.",
+        "tool.settings.ann_off": (
+            "Os avisos agora estão desativados para {target}. (/broadcast on os reativa.)"
+        ),
         # -- weather -------------------------------------------------------
         "weather.clear": "céu limpo",
         "weather.cloudy": "nublado",
