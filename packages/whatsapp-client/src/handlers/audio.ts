@@ -91,7 +91,7 @@ async function transcribeAudio(
 
       throw new Error(errorMsg);
     } else {
-      const text = await response.text();
+      await response.text();
       logger.error({ status: response.status }, 'Unexpected transcription error');
       throw new Error(`Transcription failed with status ${response.status}`);
     }

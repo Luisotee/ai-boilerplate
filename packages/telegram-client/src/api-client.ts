@@ -427,7 +427,7 @@ export async function transcribeAudio(
         const errorData = (await response.json()) as { detail?: string };
         throw new Error(errorData.detail || 'Transcription failed');
       }
-      const text = await response.text();
+      await response.text();
       logger.error({ status: response.status }, 'Unexpected transcription error');
       throw new Error(`Transcription failed with status ${response.status}`);
     }
