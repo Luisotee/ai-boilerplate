@@ -195,7 +195,7 @@ async def _fetch_balance() -> Balance | None:
         return None
     try:
         async with httpx.AsyncClient(
-            base_url=LLAMA_CLOUD_DEFAULT_BASE_URL,
+            base_url=(settings.llama_cloud_base_url or LLAMA_CLOUD_DEFAULT_BASE_URL).rstrip("/"),
             headers={"Authorization": f"Bearer {api_key}"},
             timeout=BALANCE_TIMEOUT_SECONDS,
         ) as http:

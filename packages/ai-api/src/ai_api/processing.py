@@ -131,13 +131,18 @@ async def _parse_pdf_with_llamaparse(file_path: str) -> list[PageContent]:
     """Parse a PDF via the LlamaParse cloud API (llama-cloud SDK, Parse API v2)."""
     from llama_cloud import AsyncLlamaCloud
 
+    from .llama_credits import LLAMA_CLOUD_DEFAULT_BASE_URL
+
     if not settings.llama_cloud_api_key:
         raise ValueError(
             "LLAMA_CLOUD_API_KEY not configured — cannot parse via LlamaParse. "
             "Get a key at https://cloud.llamaindex.ai or set PDF_PARSER=docling."
         )
 
-    async with AsyncLlamaCloud(api_key=settings.llama_cloud_api_key) as client:
+    async with AsyncLlamaCloud(
+        api_key=settings.llama_cloud_api_key,
+        base_url=settings.llama_cloud_base_url or LLAMA_CLOUD_DEFAULT_BASE_URL,
+    ) as client:
         file_obj = await client.files.create(file=Path(file_path), purpose="parse")
         try:
             result = await client.parsing.parse(

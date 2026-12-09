@@ -264,6 +264,9 @@ class Settings(BaseSettings):
 
     # LlamaParse (hosted PDF parser — https://cloud.llamaindex.ai)
     llama_cloud_api_key: str | None = None
+    # Custom LlamaCloud base URL (e.g. https://api.cloud.eu.llamaindex.ai for an EU
+    # account). Empty uses the SDK's default (US) endpoint.
+    llama_cloud_base_url: str | None = None
     llamaparse_tier: Literal["fast", "cost_effective", "agentic", "agentic_plus"] = "cost_effective"
     llamaparse_timeout_seconds: int = 240
     # Credits KB uploads may not take the LlamaCloud balance below (0 = only refuse a PDF
