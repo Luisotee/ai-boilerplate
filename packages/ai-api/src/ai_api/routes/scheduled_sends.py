@@ -166,8 +166,14 @@ def _payload(db: Session, send: ScheduledSend) -> ScheduledSendResponse:
     )
 
 
-def _weekly_recap() -> WeeklyRecapSummary:
-    """FleetView's recap card needs this object; the template has no weekly recap."""
+def _weekly_recap(db: Session) -> WeeklyRecapSummary:
+    """FleetView's recap card needs this object; a plugin may supply a real one."""
+    from ..plugins import weekly_recap_summaries
+
+    for summary in weekly_recap_summaries():
+        provided = summary(db)
+        if provided is not None:
+            return provided
     return WeeklyRecapSummary(
         enabled=False,
         weekday=0,
@@ -352,7 +358,7 @@ async def list_scheduled_sends(
         total=total,
         limit=limit,
         offset=offset,
-        weekly_recap=_weekly_recap(),
+        weekly_recap=_weekly_recap(db),
         regions=[],
         region_filter=False,
         timezone=bot_timezone().key,

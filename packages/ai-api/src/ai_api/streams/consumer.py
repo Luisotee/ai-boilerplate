@@ -213,6 +213,11 @@ def _image_count(data: dict) -> int:
         return 1
 
 
+def _x_ext(data: dict) -> tuple[tuple[bytes, bytes], ...]:
+    """Plugin job-extension fields (``x_*``) of one stream entry, sorted."""
+    return tuple(sorted((k, v) for k, v in data.items() if k.startswith(b"x_")))
+
+
 def plan_runs(entries: list[tuple[str, dict]]) -> list[list[tuple[str, dict]]]:
     """Split stream entries (in order) into runs: consecutive mergeable jobs of
     the same sender share a run; everything else runs alone. Order is kept."""
@@ -230,6 +235,7 @@ def plan_runs(entries: list[tuple[str, dict]]) -> list[list[tuple[str, dict]]]:
         fits = (
             current
             and all(current[-1][1].get(k) == data.get(k) for k in _RUN_KEYS)
+            and _x_ext(current[-1][1]) == _x_ext(data)
             and len(current) < BURST_MAX_JOBS
             and images + _image_count(data) <= BURST_MAX_IMAGES
         )
@@ -544,6 +550,13 @@ def _job_kwargs(message_id: str, data: dict) -> dict:
     is_group_admin_raw = _safe_decode(data.get(b"is_group_admin"))
     is_group_admin = None if is_group_admin_raw is None else is_group_admin_raw == "true"
 
+    # Plugin job extensions: every `x_<key>` field, key kept without the prefix.
+    job_ext = {
+        field.decode("utf-8")[2:]: _safe_decode(value) or ""
+        for field, value in data.items()
+        if field.startswith(b"x_")
+    }
+
     return {
         "user_id": _safe_decode(data[b"user_id"]),
         "whatsapp_jid": _safe_decode(data[b"whatsapp_jid"]),
@@ -565,6 +578,7 @@ def _job_kwargs(message_id: str, data: dict) -> dict:
         "client_id": _safe_decode(data.get(b"client_id")),
         "is_group_admin": is_group_admin,
         "enqueued_at_ms": stream_entry_time_ms(message_id),
+        "job_ext": job_ext,
         **({"image_count": image_count} if image_count > 1 else {}),
     }
 

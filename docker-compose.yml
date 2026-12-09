@@ -110,9 +110,11 @@ services:
   api:
     image: ${SERVICE_NAME:-aiagent}-api:latest
     build:
-      context: ./packages/ai-api
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: packages/ai-api/Dockerfile
       args:
+        # BOT=<name> builds the image for bots/<name>; empty builds core.
+        BOT: '${BOT:-}'
         # Set INSTALL_DOCLING=true in your shell to bake the Docling fallback
         # into the image (adds ~1GB for poppler/tesseract + docling deps).
         INSTALL_DOCLING: '${INSTALL_DOCLING:-false}'

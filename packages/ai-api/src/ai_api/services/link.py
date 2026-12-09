@@ -323,6 +323,10 @@ async def _consume_link_code(
         move_opt_outs(db, telegram_user.id, whatsapp_user.id)
         # Group tasks it scheduled from private keep re-checking their creator.
         repoint_created_from(db, telegram_user.id, whatsapp_user.id)
+        from ..plugins import on_user_merge_hooks
+
+        for hook in on_user_merge_hooks():
+            hook(db, whatsapp_user, telegram_user)
         db.delete(telegram_user)  # cascade clears messages/prefs/core_memory
         db.commit()
     except Exception as exc:
@@ -373,6 +377,10 @@ def _merge_web_user(db: Session, web_user: User, kept: User) -> LinkResult:
         move_api_keys(db, web_user.id, kept.id)
         move_opt_outs(db, web_user.id, kept.id)
         repoint_created_from(db, web_user.id, kept.id)
+        from ..plugins import on_user_merge_hooks
+
+        for hook in on_user_merge_hooks():
+            hook(db, kept, web_user)
         db.delete(web_user)  # cascade clears messages/prefs/core_memory
         db.commit()
     except Exception as exc:

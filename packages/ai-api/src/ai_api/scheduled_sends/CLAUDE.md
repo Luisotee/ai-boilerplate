@@ -2,6 +2,10 @@
 
 Loaded when working in `scheduled_sends/`. Also relevant to `routes/scheduled_sends.py`, `streams/scheduled_send_scheduler.py`, the per-send parts of `streams/broadcast_consumer.py` and `routes/broadcasts.py`, `/broadcast <number>` in `commands.py` and the `settings` tool's `scheduled_send_number`. Ported from castanha-bot PR #46 without regions or the weekly recap. Not the chat-created scheduled tasks (`services/CLAUDE.md`, `docs/scheduled-tasks.md`).
 
+## `BOT` plugin hooks in this folder
+
+With `BOT` set: `runner.prepare_run` calls the registered `system_send.prepare` (the plugin owns the run and it returns `DELIVERING`) and `region_provider.assign` (fresh session, closed); `opt_out.can_reach` asks every provider per `send.regions` entry; `agent_run.generate_text` runs `deps_extender` with `{scheduled_send_run_id, region}` job ext and `problems()` appends each `scheduled_send_text_check` finding; `routes/scheduled_sends.py`'s weekly recap returns the first non-None `weekly_recap_summary`. Core `regions` stay empty until a2. Full API: `docs/plugins.md`.
+
 An operator schedules a **fixed text** or a **prompt for the agent**, once or recurring, to an audience. Every run is delivered as an ordinary **broadcast** (`services/CLAUDE.md` "Broadcasts"), so pacing, the shared 24 h Baileys cap, the send window, the Redis lease, the claims and the `unknown` rule are the broadcast consumer's, unchanged.
 
 - **Tables** (all new, `create_all()`, no migration SQL): `scheduled_sends` (the send; `number` is the stable `/broadcast off <number>` code, `max+1` under an advisory lock on Postgres; rows are cancelled, never deleted), `scheduled_send_runs` (`UNIQUE(scheduled_send_id, scheduled_for)`; `broadcast_id` unique), `scheduled_send_run_texts` (what each agent run wrote), `broadcast_recipient_texts` (a recipient's own text), `scheduled_send_opt_outs` (PK send + `users.id`; `/clean` keeps the row, and `/link` merges move it to the kept row, so it never re-subscribes). JSON columns are `JSON` with a JSONB variant, so the SQLite tests can create them.

@@ -525,7 +525,7 @@ def load_plugin() -> Registry:
     _ACTIVE = reg
     _LOADED = True
     logger.info(
-        "plugin %s loaded: %d router(s), %d worker task(s), %d tool filter(s)",
+        "plugin %s loaded: %d router(s), %d worker task(s), %d interceptor(s)",
         name or "core",
         len(reg.routers()),
         len(reg.worker_tasks()),
@@ -708,6 +708,18 @@ def self_check() -> list[str]:
     # Core memory must be last.
     if INSTRUCTION_HOOKS and INSTRUCTION_HOOKS[-1].func is not inject_core_memory:
         problems.append("inject_core_memory is not the last instructions hook")
+
+    # Declared x_* job fields: non-empty and not claimed by two interceptors.
+    owners: dict[str, int] = {}
+    for stage in reg._interceptors.values():
+        for _fn, declared in stage:
+            for key in declared:
+                if not key:
+                    problems.append("a chat interceptor declares an empty job_ext key")
+                elif key in owners:
+                    problems.append(f"job_ext key '{key}' is declared by more than one interceptor")
+                else:
+                    owners[key] = 1
 
     # Settings keys unique and typed.
     from .runtime_config import REGISTRY, REGISTRY_BY_KEY

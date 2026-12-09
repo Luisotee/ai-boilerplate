@@ -73,9 +73,14 @@ def build_prompt(*, content: str, chat_type: str) -> str:
 
 
 def problems(text: str) -> list[str]:
+    from ..plugins import scheduled_send_text_checks
+
     if len(text) > MAX_TEXT_CHARS:
         return [f"too long ({len(text)} characters, at most {MAX_TEXT_CHARS})"]
-    return []
+    found: list[str] = []
+    for check in scheduled_send_text_checks():
+        found.extend(check(text))
+    return found
 
 
 async def _answer(prompt: str, deps) -> str:
@@ -88,13 +93,19 @@ async def _answer(prompt: str, deps) -> str:
 
 
 async def generate_text(
-    *, content: str, chat_type: str, http_client: httpx.AsyncClient
+    *,
+    content: str,
+    chat_type: str,
+    http_client: httpx.AsyncClient,
+    run_id: str | None = None,
+    region: str | None = None,
 ) -> GeneratedText:
     """One unattended agent run. Never raises: a failure is ``GeneratedText.error``."""
     # Lazy: the tool modules must be imported for their @agent.tool decorators.
     from ..agent import tools as _tools  # noqa: F401
     from ..agent.core import AgentDeps
     from ..embeddings import create_embedding_service
+    from ..plugins import run_deps_extenders
 
     prompt = build_prompt(content=content, chat_type=chat_type)
     result = GeneratedText(prompt=prompt)
@@ -110,6 +121,12 @@ async def generate_text(
             is_group_admin=None,  # no sender: group-changing tools fail closed
             scheduled_run=True,
         )
+        job_ext: dict[str, str] = {}
+        if run_id is not None:
+            job_ext["scheduled_send_run_id"] = str(run_id)
+        if region is not None:
+            job_ext["region"] = region
+        await run_deps_extenders(job_ext, deps)
 
         async def attempts() -> None:
             attempt_prompt = prompt

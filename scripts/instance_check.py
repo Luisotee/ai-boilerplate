@@ -22,6 +22,7 @@ Docker state is unavailable; 64 usage error.
 """
 
 import argparse
+import base64
 import contextlib
 import errno
 import getpass
@@ -29,6 +30,7 @@ import glob
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import stat
@@ -256,6 +258,47 @@ def missing_keys(template_text, env_text):
     """Template keys absent from .env, in template order."""
     env = parse_env(env_text)
     return [key for key in parse_env(template_text) if key not in env]
+
+
+def bot_env_files(project_dir, env_text):
+    """Extra template text and generated keys for the bot selected by ``BOT``.
+
+    ``bots/<BOT>/env.example`` is merged into the core template. Each
+    ``NAME fernet|hex`` line in ``bots/<BOT>/generated-keys.txt`` (``#``
+    comments allowed) is generated when ``.env`` lacks it. No ``BOT`` or no
+    ``bots/`` dir = no-op.
+    """
+    bot = (parse_env(env_text).get("BOT") or os.environ.get("BOT") or "").strip()
+    if not bot or "/" in bot or "\\" in bot or bot in (".", ".."):
+        return "", []
+    bot_dir = os.path.join(project_dir, "bots", bot)
+    template = os.path.join(bot_dir, "env.example")
+    extra = _read(template) if os.path.isfile(template) else ""
+    generated = []
+    keys_file = os.path.join(bot_dir, "generated-keys.txt")
+    if os.path.isfile(keys_file):
+        env = parse_env(env_text)
+        for line in _read(keys_file).splitlines():
+            fields = line.split()
+            if not fields or fields[0].startswith("#"):
+                continue
+            key = fields[0]
+            kind = fields[1].lower() if len(fields) > 1 else "hex"
+            if key not in env:
+                generated.append((key, kind))
+    return extra, generated
+
+
+def _generated_value(kind):
+    """One secret value matching a ``generated-keys.txt`` kind."""
+    if kind == "fernet":
+        return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
+    return secrets.token_hex(32)
+
+
+def _generated_values(keys):
+    """{NAME: value} for generated ``(NAME, kind)`` pairs."""
+    return {key: _generated_value(kind) for key, kind in keys}
 
 
 # ── Pure helpers ────────────────────────────────────────────────────────────
@@ -1193,21 +1236,27 @@ def cmd_update(args):
         print(f"No {args.template} found.")
         return EXIT_INCOMPLETE
     env_text, template_text = _read(args.env), _read(args.template)
+    bot_template, generated = bot_env_files(args.project_dir, env_text)
+    if bot_template:
+        template_text = f"{template_text}\n{bot_template}"
     template = parse_env(template_text)
     missing = missing_keys(template_text, env_text)
+    generated = [(key, kind) for key, kind in generated if key not in missing]
     env_name, template_name = os.path.relpath(args.env), os.path.relpath(args.template)
     if args.list:
-        for key in missing:
+        for key in [*missing, *(key for key, _kind in generated)]:
             print(key)
         return EXIT_OK
     obsolete = [key for key in parse_env(env_text) if key not in template]
-    if not missing:
+    if not missing and not generated:
         print(f"{env_name} is up to date with {template_name}.")
-    else:
+    elif missing:
         print(f"New in {template_name}: {' '.join(missing)}")
+    if generated:
+        print(f"Generated for this bot: {' '.join(key for key, _kind in generated)}")
     if obsolete:
         print(f"Not in {template_name} (possibly obsolete, left as is): {' '.join(obsolete)}")
-    if not missing:
+    if not missing and not generated:
         return EXIT_OK
 
     values = {}
@@ -1224,7 +1273,9 @@ def cmd_update(args):
         if not args.confirmed:
             try:
                 sys.stdout.flush()
-                answer = input(f"Add {len(missing)} setting(s) to {env_name}? (Y/n): ")
+                answer = input(
+                    f"Add {len(missing) + len(generated)} setting(s) to {env_name}? (Y/n): "
+                )
             except EOFError:
                 answer = ""
             if answer.strip().lower() in ("n", "no"):
@@ -1232,6 +1283,9 @@ def cmd_update(args):
                 return EXIT_CLASH
 
     text, added = add_missing(env_text, template_text, values, time.strftime("%Y-%m-%d"))
+    for key, value in _generated_values(generated).items():
+        text = _append(text, f"{key}={value}")
+        added.append(key)
     backup = _backup(args.env)
     _write_env(args.env, text)
     print(f"Added {len(added)} setting(s) to {env_name} (backup: {os.path.relpath(backup)}).")

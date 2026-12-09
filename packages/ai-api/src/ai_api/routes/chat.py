@@ -26,6 +26,14 @@ from ..embeddings import create_embedding_service
 from ..formatting import markdown_to_whatsapp
 from ..kb_models import KnowledgeBaseDocument
 from ..logger import logger
+from ..plugins import (
+    ChatTurn,
+    ReplyDraft,
+    apply_redactors,
+    interceptors,
+    reply_postprocessors,
+    run_deps_extenders,
+)
 from ..queue.connection import get_redis_client
 from ..queue.schemas import (
     ChunkData,
@@ -273,6 +281,7 @@ async def save_message_only(
         content = (
             f"{request.sender_name}: {request.message}" if request.sender_name else request.message
         )
+        content = apply_redactors(content)
 
         # Generate embedding for message using embedding service
         user_embedding = None
@@ -378,7 +387,31 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
         ):
             return DuplicateResponse()
 
+    # Plugin chat interceptors: `before_commands` may rewrite the message or
+    # short-circuit with its own response (e.g. a natural-language login).
+    turn = ChatTurn(
+        request=chat_request,
+        db=db,
+        redis=None,  # set per stage, while a client is open
+        surface="chat",
+        message=chat_request.message,
+    )
+
     try:
+        async with get_redis_client() as redis_client:
+            turn.redis = redis_client
+            for fn, _keys in interceptors("before_commands"):
+                response = await fn(turn)
+                if response is not None:
+                    response.contained_credentials = (
+                        response.contained_credentials or turn.contained_credentials
+                    )
+                    return response
+
+        if turn.message != chat_request.message:
+            chat_request = chat_request.model_copy(update={"message": turn.message})
+            turn.request = chat_request
+
         # Check for commands first (e.g., /settings, /tts on, /help)
         if is_command(chat_request.message):
             user = get_or_create_user(
@@ -424,7 +457,9 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                 return CommandResponse(
                     is_command=True,
                     response=result.text,
-                    contained_credentials=result.contained_credentials,
+                    contained_credentials=(
+                        result.contained_credentials or turn.contained_credentials
+                    ),
                 )
     except Exception:
         # The command never ran to the end: let the platform's retry through.
@@ -488,7 +523,8 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
             except Exception as e:
                 logger.error(f"Embedding generation error (continuing anyway): {str(e)}")
 
-        # Save user message immediately
+        # Save user message immediately (plugin redactors scrub it first)
+        content = apply_redactors(content)
         user_msg = save_message(
             db,
             chat_request.whatsapp_jid,
@@ -504,6 +540,20 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
             whatsapp_message_id=chat_request.whatsapp_message_id,
         )
 
+        # `after_save` interceptors see the saved user row and may skip the
+        # enqueue with their own response; they also fill `job_ext`.
+        turn.user = user
+        turn.user_message_id = str(user_msg.id)
+        async with get_redis_client() as redis_client:
+            turn.redis = redis_client
+            for fn, _keys in interceptors("after_save"):
+                response = await fn(turn)
+                if response is not None:
+                    response.contained_credentials = (
+                        response.contained_credentials or turn.contained_credentials
+                    )
+                    return response
+
         # Add message to user's Redis Stream for sequential processing
         async with get_redis_client() as redis_client:
             job_id = str(uuid.uuid4())
@@ -517,6 +567,9 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                 "conversation_type": chat_request.conversation_type,
                 "user_message_id": str(user_msg.id),
             }
+            # Plugin job extensions travel as `x_<key>` stream fields.
+            for ext_key, ext_value in turn.job_ext.items():
+                job_data[f"x_{ext_key}"] = ext_value
             if chat_request.whatsapp_message_id:
                 job_data["whatsapp_message_id"] = chat_request.whatsapp_message_id
             if chat_request.sender_jid:
@@ -621,7 +674,12 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                 f"Job {job_id} added to stream for user {user.id} (has_image={has_image}, has_document={has_document})"
             )
 
-        return EnqueueResponse(job_id=job_id, status="queued", message="Job queued successfully")
+        return EnqueueResponse(
+            job_id=job_id,
+            status="queued",
+            message="Job queued successfully",
+            contained_credentials=turn.contained_credentials,
+        )
 
     except HTTPException:
         # A refusal (e.g. 413 for an oversized PDF) keeps its status; nothing was
@@ -772,12 +830,33 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
         logger.warning(f"Blocked non-whitelisted JID: {chat_request.whatsapp_jid}")
         raise HTTPException(status_code=403, detail="Not authorized")
 
+    # Plugin chat interceptors: `before_commands` may rewrite the message or
+    # answer on its own (e.g. a natural-language login).
+    turn = ChatTurn(
+        request=chat_request,
+        db=db,
+        redis=None,
+        surface="chat_sync",
+        message=chat_request.message,
+    )
+    async with get_redis_client() as redis_client:
+        turn.redis = redis_client
+        for fn, _keys in interceptors("before_commands"):
+            response = await fn(turn)
+            if response is not None:
+                return ChatResponse(response=response.response)
+    if turn.message != chat_request.message:
+        chat_request = chat_request.model_copy(update={"message": turn.message})
+        turn.request = chat_request
+
     try:
         # Get conversation history with type-specific limit
         history = get_conversation_history(
             db, chat_request.whatsapp_jid, chat_request.conversation_type
         )
         message_history = format_message_history(history) if history else None
+        # Snapshot of the history handed to the run, for plugin reply drafts.
+        run_history_text = " ".join(m.content for m in history or [])
 
         # Format message with sender name if provided (group message)
         content = (
@@ -785,6 +864,7 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
             if chat_request.sender_name
             else chat_request.message
         )
+        content = apply_redactors(content)
 
         # Generate embedding for user message using embedding service
         user_embedding = None
@@ -825,6 +905,17 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
             name=_display_name(chat_request),
         )
 
+        # `after_save` interceptors see the saved row; a returned response
+        # replaces the AI answer for this synchronous call.
+        turn.user = user
+        turn.user_message_id = str(user_msg.id)
+        async with get_redis_client() as redis_client:
+            turn.redis = redis_client
+            for fn, _keys in interceptors("after_save"):
+                response = await fn(turn)
+                if response is not None:
+                    return ChatResponse(response=response.response)
+
         # Initialize embedding service following Pydantic AI best practices
         embedding_service = create_embedding_service(settings.gemini_api_key)
 
@@ -849,11 +940,28 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
                 current_message_id=chat_request.whatsapp_message_id,
                 client_id=chat_request.client_id,
             )
+            await run_deps_extenders(turn.job_ext, agent_deps)
 
             # Get AI response (using formatted content) - consume stream into complete response
             ai_response = ""
             async for token in get_ai_response(content, message_history, agent_deps=agent_deps):
                 ai_response += token
+
+            # Plugin reply post-processors run before Markdown conversion.
+            saved_tool_calls = agent_deps.tool_trace
+            draft = ReplyDraft(
+                text=ai_response,
+                media=[],
+                tool_calls=saved_tool_calls,
+                deps=agent_deps,
+                job_ext=turn.job_ext,
+                history_text=run_history_text,
+            )
+            for postprocess in reply_postprocessors():
+                draft = await postprocess(draft)
+            ai_response = draft.text
+            saved_tool_calls = draft.tool_calls
+
             # Same backstop as streams/processor.py: the model drifts into Markdown.
             ai_response = markdown_to_whatsapp(ai_response)
 
@@ -873,7 +981,7 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
             ai_response,
             chat_request.conversation_type,
             embedding=assistant_embedding,
-            tool_calls=agent_deps.tool_trace,
+            tool_calls=saved_tool_calls,
         )
 
         return ChatResponse(response=ai_response)

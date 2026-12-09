@@ -16,6 +16,7 @@ from ..config import settings
 from ..database import User, save_message
 from ..embeddings import create_embedding_service
 from ..logger import logger
+from ..plugins import apply_redactors
 from ..queue.connection import get_redis_client
 from ..streams.manager import add_message_to_stream
 
@@ -35,6 +36,9 @@ async def enqueue_text_job(
     surface (``surfaces.py``). No ``whatsapp_message_id``: there's nothing to react to.
     """
     whatsapp_jid = user.whatsapp_jid
+
+    # Plugin redactors scrub the text before it is embedded or saved.
+    message = apply_redactors(message)
 
     embedding = None
     embedding_service = create_embedding_service(settings.gemini_api_key)

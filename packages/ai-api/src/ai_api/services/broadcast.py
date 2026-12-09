@@ -67,6 +67,8 @@ SKIP_USER_DELETED = "user_deleted"
 SKIP_UNKNOWN_CLIENT = "unknown_client"
 #: Also stored, when the whitelist changes while a broadcast is running.
 NOT_WHITELISTED = "not_whitelisted"
+#: A plugin observer owns this broadcast and its send deadline has passed.
+SKIP_DEADLINE = "deadline"
 
 # Why choose_route found no route at all (plan counter, never stored).
 NO_PLATFORM = "no_platform"
@@ -317,19 +319,23 @@ def whitelist_filter(raw_whitelist: str) -> RouteFilter:
     there. A broadcast into such a group would be unsolicited, so a group
     passes only when it is listed itself.
     """
+    from ..plugins import broadcast_filters
     from ..whitelist import is_whitelisted, parse_whitelist
 
+    extra_filters = broadcast_filters()
     wl = parse_whitelist(raw_whitelist or "")
     if wl.size == 0:
         # Same as chat: a whitelist with no entries (" , ") is no whitelist.
-        return lambda _user, _route: True
+        return lambda user, route: all(f(user, route) for f in extra_filters)
 
     def allowed(user: User, route: Route) -> bool:
         if is_group_jid(route.address) or route.platform == "telegram":
-            return is_whitelisted(wl, route.address)
-        if is_whitelisted(wl, user.whatsapp_jid, user.phone):
-            return True
-        return bool(user.whatsapp_lid) and is_whitelisted(wl, user.whatsapp_lid, user.phone)
+            core = is_whitelisted(wl, route.address)
+        elif is_whitelisted(wl, user.whatsapp_jid, user.phone):
+            core = True
+        else:
+            core = bool(user.whatsapp_lid) and is_whitelisted(wl, user.whatsapp_lid, user.phone)
+        return core and all(f(user, route) for f in extra_filters)
 
     return allowed
 

@@ -48,8 +48,10 @@ from ..config import settings
 from ..database import User, get_db
 from ..deps import limiter
 from ..logger import logger
+from ..plugins import ChatTurn, interceptors
 from ..queue.connection import get_redis_client
 from ..queue.utils import get_job_chunks
+from ..schemas import ChatRequest
 from ..services.api_keys import authenticate
 from ..services.chat_jobs import enqueue_text_job
 from ..services.link import link_command_reply
@@ -397,10 +399,33 @@ async def chat_completions(
     created = int(time.time())
 
     try:
-        reply = await _command_reply(db, user, text)
+        reply = None
         job_id = None
+        # Plugin chat interceptors: `before_commands` may rewrite the message or
+        # answer on its own (e.g. a natural-language login).
+        turn = ChatTurn(
+            request=ChatRequest(
+                whatsapp_jid=user.whatsapp_jid,
+                message=text,
+                conversation_type="private",
+                client_id=WEB_CLIENT_ID,
+            ),
+            db=db,
+            redis=None,
+            surface="v1",
+            message=text,
+        )
+        async with get_redis_client() as redis_client:
+            turn.redis = redis_client
+            for fn, _keys in interceptors("before_commands"):
+                response = await fn(turn)
+                if response is not None:
+                    reply = response.response
+                    break
         if reply is None:
-            job_id = await enqueue_text_job(db, user, text, client_id=WEB_CLIENT_ID)
+            reply = await _command_reply(db, user, turn.message)
+            if reply is None:
+                job_id = await enqueue_text_job(db, user, turn.message, client_id=WEB_CLIENT_ID)
     except OpenAIError:
         raise
     except Exception:

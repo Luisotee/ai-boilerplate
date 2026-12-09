@@ -24,7 +24,7 @@ from .database import (
 )
 from .kb_models import KnowledgeBaseDocument
 from .logger import logger
-from .plugins import CommandCall, CommandResult
+from .plugins import CommandCall, CommandResult, on_user_clean_hooks
 from .services.bug_reports import scrub_user_reports
 from .services.scheduled_tasks import cancel_chat_tasks
 
@@ -314,6 +314,11 @@ def handle_clean_command(
 
         # A full reset also stops everything this chat scheduled.
         cancelled_tasks = cancel_chat_tasks(db, user_id)
+
+    user = db.get(User, user_id)
+    if user is not None:
+        for hook in on_user_clean_hooks():
+            hook(db, user, level)
 
     db.commit()
 

@@ -2,6 +2,10 @@
 
 Loaded on demand when working in this folder. The root `CLAUDE.md` holds the architecture, commands, security model and cross-cutting gotchas.
 
+## `BOT` plugin hooks in this folder
+
+`core.py` exposes mutable `SCHEDULED_RUN_TOOLS` / `SCHEDULED_SEND_RUN_TOOLS`, `AgentDeps.ext` for `deps_extender` state, and `register_trailing_hooks()`, which keeps `inject_core_memory` last after a plugin registered instructions. `prompt.py` (`PROMPT_SECTIONS`, `default_system_prompt()`), `tool_trace.py` (result/read/write tool sets) and `effective_prompt.py` (`_HOOK_HELPERS`) are updated in place by plugins, so `from x import NAME` stays valid. `response.py` calls `load_plugin()` as a guard. Full API: `docs/plugins.md`.
+
 ## Model chain (DeepSeek → Gemini)
 
 - **Live model switching**: `deepseek_model` and `gemini_model` are hot settings (`gemini_model` defaults to `gemini-3.1-flash-lite`, `deepseek_model` to `deepseek-flash`, set at boot by `GEMINI_MODEL`/`DEEPSEEK_MODEL` in root `.env`). `agent/response.py` calls `build_runtime_model()` (in `agent/core.py`) on every `agent.run_stream`, which calls `model_chain.build_model()` with the current `runtime_config` values: `FallbackModel(DeepSeek → Gemini)` when `DEEPSEEK_API_KEY` is set, a bare `GoogleModel` otherwise. Edit through `PATCH /admin/settings {"overrides":{"gemini_model":"..."}}` — takes effect on the next message in the API process, ≤ ~10s in the stream worker via the runtime_config TTL cache. PATCH rejects empty strings and values over 200 chars for both keys (`_MODEL_NAME_KEYS` in `routes/admin.py`); bad names surface as a normal agent error on the next call (no allowlist). A typo'd DeepSeek name is a 404, so every message silently falls back to Gemini with DeepSeek skipped in 60s cooldowns — look for the `DeepSeek (...) failed, falling back to Gemini` warning in the worker logs

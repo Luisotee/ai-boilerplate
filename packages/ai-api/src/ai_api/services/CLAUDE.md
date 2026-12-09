@@ -2,6 +2,10 @@
 
 Loaded on demand when working in this folder. The root `CLAUDE.md` holds the architecture, commands, security model and cross-cutting gotchas. These subsystems span `services/`, `routes/`, `streams/` and the chat clients; read this file before changing any part of them.
 
+## `BOT` plugin hooks in this folder
+
+With `BOT` set: `broadcast.py` ANDs every `broadcast_filter` into `whitelist_filter` (even with an empty whitelist) and has `SKIP_DEADLINE` for an observer-owned broadcast past `send_deadline`; `link.py` (both merge sites, including `_merge_web_user`) and `autolink.py` call `on_user_merge` before the orphan user is deleted; `message_events.py` runs `apply_redactors` and refuses edits whose stored content a plugin `edit_guard` guards; `chat_jobs.py` redacts before saving. `/clean` and the `clean_user_data` tool call `on_user_clean` before the delete commits. Full API: `docs/plugins.md`.
+
 ## Broadcasts (`/admin/broadcasts`, FleetView-driven)
 
 An operator sends one message (changelog/announcement) to every chat the bot has ever talked to — no recency filter. `routes/broadcasts.py` snapshots recipients into `broadcast_recipients` at creation; the stream worker's third task, `streams/broadcast_consumer.py`, delivers them. Routing/audience decisions are pure functions in `services/broadcast.py`; the pacing math is in `broadcast_pacing.py` (no app imports, so `config.py` can validate with it).

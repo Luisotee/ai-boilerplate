@@ -14,6 +14,7 @@ from ..database import SessionLocal, get_conversation_history, save_message
 from ..embeddings import create_embedding_service
 from ..formatting import markdown_to_whatsapp, render_reply
 from ..logger import logger
+from ..plugins import ReplyDraft, reply_postprocessors, run_deps_extenders
 from ..queue.connection import get_redis_client
 from ..queue.utils import delete_job_image, get_job_images, save_job_chunk, set_job_metadata
 from ..reply_media import ReplyMedia, collect_reply_media
@@ -57,6 +58,7 @@ async def process_chat_job_direct(
     image_count: int = 1,
     image_sources: list[tuple[str, str | None, int]] | None = None,
     absorbed_job_ids: list[str] | None = None,
+    job_ext: dict[str, str] | None = None,
 ) -> dict:
     """
     Process a chat message asynchronously (one Redis Streams job).
@@ -94,6 +96,8 @@ async def process_chat_job_direct(
             run sees (a merged burst); defaults to this job's own images
         absorbed_job_ids: Earlier jobs of a burst merged into this run. They are
             closed as merged (their clients send nothing) when the run starts
+        job_ext: Plugin `x_*` job-extension fields, passed to the plugin's
+            deps extenders and reply post-processors
 
     Returns:
         Dict with processing result including success status, job_id, chunk count
@@ -142,6 +146,8 @@ async def process_chat_job_direct(
                 exclude_ids=answered_ids,
             )
             message_history = format_message_history(history) if history else None
+            # Snapshot of the history handed to the run, for plugin reply drafts.
+            run_history_text = " ".join(m.content for m in history or [])
             logger.info(
                 f"[Job {job_id}] Retrieved {len(history) if history else 0} messages from history"
             )
@@ -258,6 +264,9 @@ async def process_chat_job_direct(
                 user_message_id=user_message_id,
                 answered_message_ids=[str(i) for i in answered_ids],
             )
+
+            # Plugin deps extenders see the job's x_* fields before the run.
+            await run_deps_extenders(job_ext or {}, agent_deps)
 
             # Step 4: Format message with sender name for group context
             ai_message = f"{sender_name}: {message}" if sender_name else message
@@ -389,6 +398,24 @@ async def process_chat_job_direct(
             if agent_deps.notices:
                 # Written by code (a pending admin confirmation), never by the model.
                 full_response = "\n\n".join([full_response, *agent_deps.notices]).strip()
+
+            # Plugin reply post-processors: last look at the draft before it is
+            # rendered and saved. Core applies the returned text, media and trace.
+            saved_tool_calls = agent_deps.tool_trace
+            draft = ReplyDraft(
+                text=full_response,
+                media=list(reply_media.media),
+                tool_calls=saved_tool_calls,
+                deps=agent_deps,
+                job_ext=job_ext or {},
+                history_text=run_history_text,
+            )
+            for postprocess in reply_postprocessors():
+                draft = await postprocess(draft)
+            full_response = draft.text
+            reply_media.media = draft.media
+            saved_tool_calls = draft.tool_calls
+
             delivered = render_reply(
                 full_response, renders_markdown(surface_of(client_id, whatsapp_jid))
             )
@@ -427,7 +454,7 @@ async def process_chat_job_direct(
                 history_text,
                 conversation_type,
                 embedding=assistant_embedding,
-                tool_calls=agent_deps.tool_trace,
+                tool_calls=saved_tool_calls,
             )
             logger.info(f"[Job {job_id}] Assistant message saved with ID: {assistant_msg.id}")
 
