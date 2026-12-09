@@ -167,12 +167,17 @@ class SystemSend:
 def _require_async(fn: Any, what: str) -> None:
     """Refuse a hook core awaits unless it is an ``async def`` (or a partial of one).
 
+    A ``functools.wraps`` decorator over an ``async def`` passes (``__wrapped__``
+    is followed); a hand-rolled sync wrapper that returns a coroutine does not,
+    so mark it with ``inspect.markcoroutinefunction``.
+
     A plain function would run on the event loop and then fail at ``await`` on
     every call (a sync weekly-recap tick did exactly that), so the plugin fails
     at boot instead, where ``check_boot`` sees it.
     """
     target = getattr(fn, "__call__", None) if not inspect.isroutine(fn) else fn
-    if not (inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(target)):
+    candidates = (fn, target, inspect.unwrap(fn), inspect.unwrap(target) if target else None)
+    if not any(c is not None and inspect.iscoroutinefunction(c) for c in candidates):
         name = getattr(fn, "__qualname__", repr(fn))
         raise TypeError(f"{what} must be an async def, got {name}")
 
@@ -376,7 +381,6 @@ class Registry:
 
     def deps_extender(self, fn: Callable[[Mapping[str, str], AgentDeps], None]) -> None:
         """Fill ``deps.ext`` from the forwarded job fields, before a run."""
-        _require_sync(fn, "deps extender")
         self._deps_extenders.append(fn)
 
     # -- Group 7: reply post-processors -------------------------------------
