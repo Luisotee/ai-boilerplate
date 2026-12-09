@@ -52,6 +52,7 @@ def _summary_fields(task: ScheduledTask, user: User | None) -> dict:
         "last_error": task.last_error,
         "disabled_reason": task.disabled_reason,
         "consecutive_failures": task.consecutive_failures or 0,
+        "consecutive_agent_failures": task.consecutive_agent_failures or 0,
         "run_count": task.run_count or 0,
         "created_at": task.created_at,
     }
@@ -175,6 +176,7 @@ async def update_scheduled_task(
             task.disabled_reason = None
             task.last_error = None  # also clears a creator_not_seen miss
             task.consecutive_failures = 0
+            task.consecutive_agent_failures = 0
             task.next_run_at = next_run
         else:
             task.status = "cancelled"

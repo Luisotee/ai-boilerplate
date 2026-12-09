@@ -36,9 +36,11 @@ from ..database import (
     get_db,
 )
 from ..deps import limiter
+from ..locale import t
 from ..logger import logger
 from ..runtime_config import runtime_config
 from ..scheduled_sends.agent_run import MAX_PROMPT_CHARS, build_prompt, generate_text
+from ..scheduled_sends.guardrails import find_disallowed_content
 from ..scheduled_sends.planning import chat_type_of, plan_send
 from ..scheduled_sends.runner import create_manual_run
 from ..scheduled_sends.schedule import (
@@ -205,6 +207,13 @@ def _check_content(content_type: str, content: str) -> str:
             raise HTTPException(
                 status_code=422, detail=f"A prompt is at most {MAX_PROMPT_CHARS} characters"
             )
+        # The prompt must not plant links, e-mails or phone numbers for the
+        # agent to repeat to every chat.
+        found = find_disallowed_content(content)
+        if found:
+            raise HTTPException(
+                status_code=422, detail=t("guardrail.prompt_contains", reasons=", ".join(found))
+            )
     elif len(content) > MAX_TEXT_CHARS:
         raise HTTPException(
             status_code=422, detail=f"A text is at most {MAX_TEXT_CHARS} characters"
@@ -224,8 +233,13 @@ def _check_audience(audience: str, chat_jids: list[str] | None) -> list[str] | N
 
 
 def _no_regions(regions: list[str] | None) -> None:
-    """This bot has no region concept: a region filter can't be honoured."""
-    if regions:
+    """This bot has no region concept: a region filter can't be honoured.
+
+    With a plugin region provider the filter is applied at run time instead.
+    """
+    from ..plugins import region_provider
+
+    if regions and region_provider() is None:
         raise HTTPException(status_code=422, detail="This bot has no regions to filter by")
 
 
@@ -348,7 +362,7 @@ async def list_scheduled_sends(
     db: Session = Depends(get_db),
 ):
     """Scheduled sends, newest first (plus the disabled weekly-recap card FleetView expects)."""
-    query = db.query(ScheduledSend)
+    query = db.query(ScheduledSend).filter(ScheduledSend.system_key.is_(None))
     if status:
         query = query.filter(ScheduledSend.status == status)
     total = query.count()
@@ -525,10 +539,38 @@ def _transition(db: Session, send_id: uuid.UUID, allowed: tuple[str, ...], to: s
         raise HTTPException(
             status_code=409, detail=f"Cannot {_ACTION[to]} a send that is {send.status}"
         )
+    if to == "cancelled":
+        _cancel_queued_deliveries(db, send_id)
     db.commit()
     db.refresh(send)
     logger.info("Scheduled send %s -> %s", send.number, to)
     return _payload(db, send)
+
+
+def _cancel_queued_deliveries(db: Session, send_id: uuid.UUID) -> None:
+    """Cancel the not-yet-started broadcasts of this send's delivering runs.
+
+    Runs after the send's own UPDATE, which holds its row lock: a hand-over
+    (``runner.hand_over`` locks the same row FOR UPDATE first) either committed
+    before it, so its run shows here as delivering, or will see the send
+    cancelled. A broadcast already running keeps going.
+    """
+    queued = (
+        db.query(ScheduledSendRun.broadcast_id)
+        .filter(
+            ScheduledSendRun.scheduled_send_id == send_id,
+            ScheduledSendRun.status == "delivering",
+            ScheduledSendRun.broadcast_id.isnot(None),
+        )
+        .scalar_subquery()
+    )
+    cancelled = (
+        db.query(Broadcast)
+        .filter(Broadcast.id.in_(queued), Broadcast.status == "queued")
+        .update({"status": "cancelled", "finished_at": utcnow()}, synchronize_session=False)
+    )
+    if cancelled:
+        logger.info("Scheduled send %s: cancelled %d queued broadcast(s)", send_id, cancelled)
 
 
 @router.post("/{send_id}/pause", response_model=ScheduledSendResponse)

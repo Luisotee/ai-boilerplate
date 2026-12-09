@@ -23,7 +23,7 @@ Users can ask the bot, in plain words, for a one-time or recurring message in th
   - **Session:** a fresh one, with no chat history; core memory and the system prompt still apply.
   - **Prompt:** built by `scheduled_runner.agent_prompt` as the user turn. The fire time is on the last line so that the stable text caches. The prompt says to answer exactly `[SILENT]` when there is nothing new, and `[FAILED] <reason>` when a tool failed or refused and the task can't be done, instead of posting an error into the chat.
   - **Nothing to send:** a reply that contains `[SILENT]`, or an empty reply, sends nothing and records `silent`.
-  - **Couldn't do it:** a reply that starts with `[FAILED]` (checked first) sends nothing and records `failed/agent_failed`, so `list` and `/admin` show the failure rather than a `silent` that reads as "nothing new". It does **not** count toward auto-disable (it neither raises nor resets the streak): it is the model's own judgement, and a misused token must not switch a task off. A one-shot gets its bounded retry, like a send that provably went nowhere. The retry budget counts every run the task ever had, so a one-shot re-timed with `update` after failing keeps only the attempts it had left.
+  - **Couldn't do it:** a reply that starts with `[FAILED]` (checked first) sends nothing and records `failed/agent_failed`, so `list` and `/admin` show the failure rather than a `silent` that reads as "nothing new". It raises a separate counter, `consecutive_agent_failures`, reset by a delivered or silent run (a model error, a skip or a send failure leaves it, so an intermittent `agent_failed` is not forgotten before it is told). Only for recurring tasks, the first failure of a streak sends the creator one notice (`streams/scheduled_notice.py`); if `SCHEDULED_TASK_MAX_AGENT_FAILURES` > 0 (default 0 = off) and the streak reaches it, the task is disabled `agent_failures` and the creator is told once. A one-shot gets its bounded retry, like a send that provably went nowhere, and is told when it finally ends disabled. The retry budget counts every run the task ever had, so a one-shot re-timed with `update` after failing keeps only the attempts it had left.
   - **Tools:** `AgentDeps.scheduled_run=True` makes the agent-wide `prepare_tools` (`agent/core.py` `scheduled_run_tools`) keep only the read-only `SCHEDULED_RUN_TOOLS`. That excludes anything that sends (it would bypass the run's checks), changes settings or memory, or schedules more tasks; the last is a recursion guard that the prompt also states.
   - **Group tools:** `is_group_admin` is None, so group-changing tools would refuse anyway.
   - **Images:** a `![caption](https://…)` in the reply is not sent as a photo (the sender sends text only); `markdown_to_whatsapp` flattens it to `caption: url`, as for an image that failed in a chat reply.
@@ -138,7 +138,8 @@ Each lane works in this order:
 
 ## Auto-disable
 
-- **What counts:** only real failures (`failed`, `unknown`) count toward `consecutive_failures`, except `failed/agent_failed`, which neither counts nor resets it. At 3 the task is `disabled` with `disabled_reason=consecutive_failures`.
+- **What counts:** only real failures (`failed`, `unknown`) count toward `consecutive_failures`, except `failed/agent_failed`, which feeds its own `consecutive_agent_failures` (see above). At 3 the task is `disabled` with `disabled_reason=consecutive_failures`.
+- **Agent failures:** `SCHEDULED_TASK_MAX_AGENT_FAILURES` (hot, default 0 = off) disables a task at that many `agent_failed` runs in a row (`disabled_reason=agent_failures`); the counter resets on a delivered or silent run and on an admin re-enable.
 - **What doesn't:** skips (`cloud_window`, `daily_limit`, `not_whitelisted`, `user_deleted`, `missed`, `expired`, `disabled`) only set `last_status` / `last_error`. A Cloud user who is quiet for three days keeps their reminder, and it resumes once they write again.
 - **One-shots:** a one-shot ends `completed` when it is delivered (or silent), and `disabled` with the reason otherwise, skips included.
 
@@ -175,7 +176,7 @@ Same design in curupira-bot, castanha-bot and here.
 
 - **`GET`** takes the filters `status`, `kind`, `limit` (≤200) and `offset`. Results are ordered by `updated_at desc` and include `counts_by_status`.
 - **`GET /{id}`** adds `cron_expr`, `interval_seconds`, `run_at` and the last 20 runs. It is rate-limit exempt.
-- **`PATCH /{id}`** takes `{status: active|cancelled}`. Re-enabling resets the failure count and arms the next slot after now. It returns 409 for a one-shot whose time has passed, for a chat already at `SCHEDULED_TASKS_MAX_PER_CHAT` active tasks, and for a completed or cancelled task.
+- **`PATCH /{id}`** takes `{status: active|cancelled}`. Re-enabling resets both failure counters and arms the next slot after now. It returns 409 for a one-shot whose time has passed, for a chat already at `SCHEDULED_TASKS_MAX_PER_CHAT` active tasks, and for a completed or cancelled task.
 - **`DELETE /{id}`** deletes the task.
 - **`GET /admin/overview`** has `disabled_scheduled_tasks`.
 

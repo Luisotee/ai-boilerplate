@@ -247,6 +247,7 @@ def create_task(
         status="active",
         next_run_at=next_run_at,
         consecutive_failures=0,
+        consecutive_agent_failures=0,
         run_count=0,
     )
     db.add(task)
@@ -326,6 +327,7 @@ def update_task(
         task.timezone = tz.key
         task.next_run_at = next_run_at
     task.consecutive_failures = 0
+    task.consecutive_agent_failures = 0
     logger.info("Scheduled task %s updated (%s, next %s)", task.id, task.schedule, task.next_run_at)
     return task
 

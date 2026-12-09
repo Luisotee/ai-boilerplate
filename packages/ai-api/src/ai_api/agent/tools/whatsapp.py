@@ -184,7 +184,7 @@ async def send_whatsapp_message(ctx: RunContext[AgentDeps], text: str) -> str:
     """
     logger.info("=" * 80)
     logger.info("📝 TOOL CALLED: send_whatsapp_message")
-    logger.info(f"   Text: {text[:100]}...")
+    logger.info(f"   Text: {len(text)} chars")
     logger.info(f"   JID: {ctx.deps.whatsapp_jid}")
     logger.info("=" * 80)
 

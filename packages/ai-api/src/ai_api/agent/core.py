@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..database import get_core_memory, is_group_jid
 from ..embeddings import EmbeddingService
+from ..locale import t
 from ..logger import logger
 from ..reply_media import ReplyImage
 from ..runtime_config import runtime_config
@@ -63,6 +64,21 @@ class AgentDeps:
     #: Every saved user message this run answers (several for a merged burst),
     #: oldest first; `group_action_gate` reads the admin's confirmation here.
     answered_message_ids: list[str] = field(default_factory=list)
+    #: Raw text of the user message(s) this run answers: the whole merged burst,
+    #: with no sender prefix. Set by the stream processor and the sync `/chat`
+    #: route; empty on scheduled runs, so a plugin cannot attribute a claim to
+    #: text it did not receive.
+    user_text: str = ""
+    #: ``(tool name, real returned text)`` for every tool call answered in this
+    #: run, filled by ``get_ai_response`` before tool_trace drops or replaces
+    #: write results. A plugin checks the reply against the real tool output
+    #: rather than trusting a model that may invent a result.
+    tool_returns: list[tuple[str, str]] = field(default_factory=list)
+    #: True only when this run's ``reply_media`` is actually delivered: a stream
+    #: job from a chat client (``streams/processor.py``). The sync `/chat` route,
+    #: the app surfaces and scheduled runs never send it, so a tool that makes an
+    #: image must not claim it was sent there.
+    sends_reply_media: bool = False
     #: Plain lines the processor appends to this run's reply, written by code so
     #: the model can't reword them (the confirmation prompt of `group_action_gate`).
     notices: list[str] = field(default_factory=list)
@@ -232,7 +248,7 @@ def warn_on_removed_tools(prompt: str | None) -> None:
         )
 
 
-@instruction_hook("Base prompt")
+@instruction_hook(t("prompt.hook.base"))
 async def base_system_prompt(ctx: RunContext[AgentDeps]) -> str:
     """The base prompt: the code sections with the operator's fresh overrides.
 
@@ -268,7 +284,7 @@ _MARKDOWN_FORMATTING_GUIDANCE = (
 )
 
 
-@instruction_hook("Formatting")
+@instruction_hook(t("prompt.hook.formatting"))
 async def formatting_guidance(ctx: RunContext[AgentDeps]) -> str:
     """Chat-markup rule appended to the system prompt on every run.
 
@@ -297,7 +313,7 @@ _LANGUAGE_GUIDANCE = (
 )
 
 
-@instruction_hook("Language")
+@instruction_hook(t("prompt.hook.language"))
 async def language_guidance(ctx: RunContext[AgentDeps]) -> str:
     """Reply-language rule appended to the system prompt on every run.
 
@@ -325,7 +341,7 @@ _SHARED_GROUP_GUIDANCE = (
 )
 
 
-@instruction_hook("Shared groups")
+@instruction_hook(t("prompt.hook.shared_groups"))
 async def shared_group_guidance(ctx: RunContext[AgentDeps]) -> str:
     """Describe the shared-group tools — only where the model has them.
 
@@ -354,7 +370,7 @@ _BUG_REPORT_GUIDANCE = (
 )
 
 
-@instruction_hook("Bug reports")
+@instruction_hook(t("prompt.hook.bug_reports"))
 async def bug_report_guidance(ctx: RunContext[AgentDeps]) -> str:
     """Describe ``report_bug`` — only when bug reports are enabled.
 
@@ -367,7 +383,7 @@ async def bug_report_guidance(ctx: RunContext[AgentDeps]) -> str:
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 
-@instruction_hook("Current date")
+@instruction_hook(t("prompt.hook.current_date"))
 async def inject_current_date(ctx: RunContext[AgentDeps]) -> str:
     """The date and hour in the bot's zone, and how to read the dates in the history.
 
@@ -390,7 +406,7 @@ async def inject_current_date(ctx: RunContext[AgentDeps]) -> str:
     )
 
 
-@instruction_hook("Core memory")
+@instruction_hook(t("prompt.hook.core_memory"))
 async def inject_core_memory(ctx: RunContext[AgentDeps]) -> str:
     """Inject the chat's core memory document, with its size, into the instructions.
 

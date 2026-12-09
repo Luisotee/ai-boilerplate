@@ -242,8 +242,8 @@ async def search_knowledge_base(
         logger.error("query_embedding is required for knowledge base search")
         return []
 
-    query_preview = query_text[:50] if query_text else "embedding"
-    logger.info(f"Knowledge base search: '{query_preview}...' (limit: {limit})")
+    query_size = f"{len(query_text)} chars" if query_text else "embedding"
+    logger.info(f"Knowledge base search: {query_size} (limit: {limit})")
 
     pool = min(max(4 * limit, MIN_CANDIDATE_POOL), HNSW_EF_SEARCH_MAX)
     prepare_hnsw_search(db, ef_search=pool)

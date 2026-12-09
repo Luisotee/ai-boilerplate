@@ -1,6 +1,13 @@
 import base64
 
-from pydantic_ai import AgentRunResultEvent, BinaryContent, RunUsage, UsageLimits
+from pydantic_ai import (
+    AgentRunResultEvent,
+    BinaryContent,
+    FunctionToolResultEvent,
+    RunUsage,
+    UsageLimits,
+)
+from pydantic_ai.messages import ToolReturnPart
 
 from ..config import settings
 from ..history_format import history_stamp, strip_leading_stamp
@@ -51,7 +58,7 @@ async def get_ai_response(
 
     logger.info("=" * 80)
     logger.info("🤖 AGENT STARTING")
-    logger.info(f"   User message: {user_message}")
+    logger.info(f"   User message: {len(user_message or '')} chars")
     logger.info(f"   History messages: {len(message_history) if message_history else 0}")
     logger.info(f"   Images: {len(all_images)}")
     logger.info(f"   Has dependencies: {agent_deps is not None}")
@@ -87,6 +94,17 @@ async def get_ai_response(
         # at Pydantic AI's default of 50 requests.
         usage_limits=UsageLimits(request_limit=settings.agent_request_limit),
     ):
+        # Capture the real tool output here, before tool_trace applies its
+        # privacy filtering (write results become CALL_MADE). A plugin checks
+        # the reply against this list, since models invent tool results.
+        if (
+            agent_deps is not None
+            and isinstance(event, FunctionToolResultEvent)
+            and isinstance(event.result, ToolReturnPart)
+        ):
+            agent_deps.tool_returns.append(
+                (event.result.tool_name, event.result.model_response_str())
+            )
         if isinstance(event, AgentRunResultEvent):
             # History lines start with a stamp; a model that copies one must
             # not show it. Here, not in the sanitiser: the web surface (/v1)

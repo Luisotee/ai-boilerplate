@@ -47,6 +47,7 @@ from ..commands import is_command, normalize_command, parse_and_execute
 from ..config import settings
 from ..database import User, get_db
 from ..deps import limiter
+from ..locale import t
 from ..logger import logger
 from ..plugins import ChatTurn, interceptors
 from ..queue.connection import get_redis_client
@@ -120,17 +121,13 @@ def require_app_key(request: Request, db: Session = Depends(get_db)) -> User:
     an IP has failed ``AUTH_FAILURE_LIMIT`` times)."""
     ip = get_remote_address(request)
     if _auth_throttled(ip, hit=False):
-        raise OpenAIError(
-            429, "Too many invalid API key attempts.", "rate_limit_error", "rate_limit_exceeded"
-        )
+        raise OpenAIError(429, t("openai.too_many_keys"), "rate_limit_error", "rate_limit_exceeded")
     header = request.headers.get("authorization", "")
     scheme, _, token = header.partition(" ")
     found = authenticate(db, token.strip()) if scheme.lower() == "bearer" else None
     if found is None:
         _auth_throttled(ip, hit=True)
-        raise OpenAIError(
-            401, "Invalid or missing API key.", "invalid_request_error", "invalid_api_key"
-        )
+        raise OpenAIError(401, t("openai.invalid_key"), "invalid_request_error", "invalid_api_key")
     record, user = found
     request.state.app_key_id = str(record.id)
     request.state.app_user = user
@@ -182,7 +179,7 @@ def _text_of(content: str | list[dict[str, Any]] | None) -> str:
         elif kind in _UNSUPPORTED_PARTS:
             raise OpenAIError(
                 400,
-                "Only text messages are supported.",
+                t("openai.text_only"),
                 "invalid_request_error",
                 "unsupported_content",
             )
@@ -196,8 +193,7 @@ def _user_message(body: ChatCompletionRequest) -> str:
         # LibreChat's title request is a single `system` message by default.
         raise OpenAIError(
             400,
-            "The last message must be a user message. Background tasks such as "
-            "title generation are not supported; turn them off in your client.",
+            t("openai.last_user"),
             "invalid_request_error",
             "unsupported_request",
         )
@@ -205,17 +201,16 @@ def _user_message(body: ChatCompletionRequest) -> str:
     if text.startswith(_CHORE_PREFIX):
         raise OpenAIError(
             400,
-            "Background tasks (titles, tags, follow-ups, autocomplete) are not "
-            "supported; turn them off in your client.",
+            t("openai.background"),
             "invalid_request_error",
             "unsupported_request",
         )
     if not text:
-        raise OpenAIError(400, "The message is empty.", "invalid_request_error", "empty_message")
+        raise OpenAIError(400, t("openai.empty"), "invalid_request_error", "empty_message")
     if len(text) > MAX_MESSAGE_CHARS:
         raise OpenAIError(
             400,
-            f"The message is too long (max {MAX_MESSAGE_CHARS} characters).",
+            t("openai.too_long", max=MAX_MESSAGE_CHARS),
             "invalid_request_error",
             "message_too_long",
         )
@@ -266,16 +261,13 @@ async def _poll_once(redis, job_id: str) -> tuple[str, str | None]:
 
 
 def _failed() -> OpenAIError:
-    return OpenAIError(
-        502, "The assistant failed to answer. Please try again.", "server_error", "job_failed"
-    )
+    return OpenAIError(502, t("openai.failed"), "server_error", "job_failed")
 
 
 def _timeout() -> OpenAIError:
     return OpenAIError(
         504,
-        "The assistant is taking too long. Its answer will be in the conversation; "
-        "ask again shortly.",
+        t("openai.slow"),
         "server_error",
         "timeout",
     )
@@ -390,7 +382,7 @@ async def _wait_for_reply(request: Request, job_id: str) -> str:
                 raise _timeout()
             if await request.is_disconnected():
                 # Nobody is waiting; the job still finishes and lands in history.
-                raise OpenAIError(499, "Client disconnected.", "client_error", "disconnected")
+                raise OpenAIError(499, t("openai.disconnected"), "client_error", "disconnected")
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
 
@@ -441,7 +433,7 @@ async def chat_completions(
         raise
     except Exception:
         logger.error(f"/v1 enqueue failed for user {user.id}", exc_info=True)
-        raise OpenAIError(500, "Internal server error.", "server_error", "internal_error")
+        raise OpenAIError(500, t("openai.internal"), "server_error", "internal_error")
     finally:
         # Nothing below touches the DB. Release the connection now: the wait can
         # last JOB_TIMEOUT_SECONDS, and the request-scoped session would otherwise

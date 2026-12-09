@@ -100,6 +100,10 @@ class Settings(BaseSettings):
     # plugin.py fills the hooks in ai_api.plugins. See docs/plugins.md.
     bot: str = ""
 
+    # Language of the bot's own user-facing strings: "en" or "pt-BR". Chosen
+    # once at import; see ai_api/locale.py. Unknown values fall back to "en".
+    bot_locale: str = "en"
+
     # Queue
     # TTL (seconds) of job metadata in Redis. Keeps its legacy ARQ_KEEP_RESULT
     # env name from the retired arq worker so existing overrides still apply.
@@ -170,7 +174,8 @@ class Settings(BaseSettings):
     broadcast_footer: str = (
         "_Don't want these updates? Just ask me to stop them, or send /broadcast off._"
     )
-    # Extra footer line on scheduled sends (Envios programados); {number} = the send's number.
+    # Extra footer line on scheduled sends (Envios programados); {number} (or the
+    # pt-BR {numero}) is replaced by the send's number.
     scheduled_send_footer: str = "_To stop only this message, send /broadcast off {number}._"
     broadcast_min_delay_seconds: int = Field(20, ge=0, le=MAX_DELAY_SECONDS)
     broadcast_max_delay_seconds: int = Field(60, ge=0, le=MAX_DELAY_SECONDS)
@@ -192,6 +197,8 @@ class Settings(BaseSettings):
     scheduled_tasks_max_per_chat: int = Field(10, ge=1, le=1000)
     scheduled_tasks_min_interval_minutes: int = Field(60, ge=1, le=10080)
     scheduled_tasks_max_runs_per_day: int = Field(24, ge=1, le=1000)
+    # 0 disables the check.
+    scheduled_task_max_agent_failures: int = Field(0, ge=0, le=100)
 
     # Token Management
     max_context_tokens: int = 50000
@@ -260,6 +267,9 @@ class Settings(BaseSettings):
 
     # LlamaParse (hosted PDF parser — https://cloud.llamaindex.ai)
     llama_cloud_api_key: str | None = None
+    # Custom LlamaCloud base URL (e.g. https://api.cloud.eu.llamaindex.ai for an EU
+    # account). Empty uses the SDK's default (US) endpoint.
+    llama_cloud_base_url: str | None = None
     llamaparse_tier: Literal["fast", "cost_effective", "agentic", "agentic_plus"] = "cost_effective"
     llamaparse_timeout_seconds: int = 240
     # Credits KB uploads may not take the LlamaCloud balance below (0 = only refuse a PDF
@@ -298,6 +308,8 @@ class Settings(BaseSettings):
     # Text-to-Speech
     tts_model: str = "gemini-2.5-flash-preview-tts"
     tts_default_voice: str = "Kore"
+    # Default for a chat created from now on; existing chats keep their choice.
+    tts_default_enabled: bool = False
     tts_max_text_length: int = 5000
 
     # Chat Clients
@@ -321,6 +333,13 @@ class Settings(BaseSettings):
     # Read once at startup by instrument.py; changing them needs a restart.
     logfire_token: str | None = None
     logfire_environment: str = "development"
+
+    # Observability — Sentry is opt-in via its DSN; Prometheus /metrics is off by
+    # default. Both are read once at startup, so changing them needs a restart.
+    sentry_dsn_python: str | None = None
+    sentry_environment: str = "production"
+    sentry_traces_sample_rate: float = Field(0.0, ge=0.0, le=1.0)
+    metrics_enabled: bool = False
 
     model_config = SettingsConfigDict(
         env_file=get_env_files(),

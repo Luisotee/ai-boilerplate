@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import UTC, datetime
 from enum import Enum
@@ -5,6 +6,7 @@ from enum import Enum
 from pgvector.sqlalchemy import HALFVEC, Vector
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -26,6 +28,7 @@ from sqlalchemy.orm import relationship, sessionmaker
 
 from .config import settings
 from .logger import logger
+from .surfaces import is_app_jid
 
 
 class ConversationType(str, Enum):
@@ -367,6 +370,9 @@ class ScheduledSend(Base):
     next_run_at = Column(DateTime, nullable=True)  # naive UTC; NULL = nothing armed
     created_by = Column(String(120), nullable=True)
     idempotency_key = Column(String(128), unique=True, nullable=True)
+    # A plugin's transactional send (a weekly recap): hidden from the admin list
+    # and never armed by fire_due; the plugin owns its slot and hands it over.
+    system_key = Column(String(32), unique=True, index=True, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
@@ -591,6 +597,74 @@ class ApiKey(Base):
     revoked_at = Column(DateTime, nullable=True)
 
 
+class BaileysSendLog(Base):
+    """One message sent from the Baileys number outside a broadcast (alert, summary, task).
+
+    Only read by the broadcast sender: ``broadcast_daily_limit`` is a budget for
+    the whole WhatsApp account, and those sends use it up too. They are never
+    delayed by it -- only a broadcast waits. Rows older than 48h are pruned by
+    the broadcast sender; the cap looks back 24h.
+    """
+
+    __tablename__ = "baileys_send_log"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    sent_at = Column(DateTime, nullable=False, index=True, default=datetime.utcnow)
+    source = Column(
+        String(32), nullable=False
+    )  # 'fire_alert' | 'weekly_summary' | 'platform_event' | 'scheduled_task'
+
+
+def log_baileys_sends(source: str, count: int = 1) -> None:
+    """Record ``count`` messages just sent from the Baileys number (own session).
+
+    Best effort: a failure is logged and swallowed, since the message is already
+    out and the only effect of a missing row is a slightly looser broadcast cap.
+    Synchronous -- call it through ``asyncio.to_thread`` from async code.
+    """
+    if count <= 0:
+        return
+    db = None
+    try:
+        db = SessionLocal()
+        now = datetime.utcnow()
+        db.add_all(BaileysSendLog(sent_at=now, source=source) for _ in range(count))
+        db.commit()
+    except Exception:
+        logger.warning("Failed to log %d Baileys %s send(s)", count, source, exc_info=True)
+        if db is not None:
+            db.rollback()
+    finally:
+        if db is not None:
+            db.close()
+
+
+def delivery_targets(user: User) -> list[tuple[str | None, str]]:
+    """Every (client_id, jid) pair this user can be reached on.
+
+    Used by server-initiated pushes, which have no inbound request and therefore
+    no `client_id` in scope. A user linked across both platforms gets the push
+    on both; the history row is still written only once (one `users` row means
+    one conversation history).
+
+    `client_id` is None for the WhatsApp target so it resolves through
+    `get_whatsapp_client_url`'s default (the Baileys client).
+    """
+    if is_app_jid(user.whatsapp_jid):
+        # A web-only / terminal-chat row (surfaces.py) has no chat client to push
+        # through; sending its JID to Baileys would fail on every cycle.
+        return []
+    targets: list[tuple[str | None, str]] = []
+    if not is_telegram_jid(user.whatsapp_jid):
+        targets.append((None, user.whatsapp_jid))
+    else:
+        # An unlinked Telegram user keeps its tg: JID in the primary column.
+        targets.append(("telegram", user.whatsapp_jid))
+    if user.telegram_jid and not is_telegram_jid(user.whatsapp_jid):
+        targets.append(("telegram", user.telegram_jid))
+    return targets
+
+
 class ScheduledTask(Base):
     """A reminder or scheduled agent run, created by a user in one chat.
 
@@ -648,6 +722,10 @@ class ScheduledTask(Base):
     last_status = Column(String(16), nullable=True)
     last_error = Column(String(64), nullable=True)
     consecutive_failures = Column(Integer, nullable=False, default=0)
+    # Consecutive runs that failed IN THE AGENT (status FAILED, error AGENT_FAILED).
+    # A separate counter: one broken prompt should not disable a task whose
+    # deliveries are fine, and a delivery outage should not count as agent failure.
+    consecutive_agent_failures = Column(Integer, nullable=False, default=0, server_default="0")
     run_count = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
@@ -1197,7 +1275,14 @@ def get_or_create_preferences(db, user_id: str) -> ConversationPreferences:
     )
 
     if not prefs:
-        prefs = ConversationPreferences(user_id=user_id)
+        # Lazy import: runtime_config imports SessionLocal from this module.
+        from .runtime_config import runtime_config
+
+        # The model default stays False; an operator can make new chats start with
+        # TTS on via the hot setting. Existing chats keep their own choice.
+        prefs = ConversationPreferences(
+            user_id=user_id, tts_enabled=runtime_config.get("tts_default_enabled")
+        )
         db.add(prefs)
         db.commit()
         db.refresh(prefs)
@@ -1297,6 +1382,20 @@ def set_setting_overrides_batch(db, mapping: dict[str, str]) -> None:
             db.add(row)
         else:
             row.value = value
+
+
+def set_setting_override(db, key: str, value) -> None:
+    """Upsert one runtime-setting override without committing.
+
+    ``value`` is stored as JSON text (also a string, quoted); the reader always
+    ``json.loads`` it. The caller commits, as with ``set_setting_overrides_batch``.
+    """
+    raw = json.dumps(value)
+    row = db.query(RuntimeSetting).filter(RuntimeSetting.key == key).first()
+    if row is None:
+        db.add(RuntimeSetting(key=key, value=raw))
+    else:
+        row.value = raw
 
 
 def delete_setting_override(db, key: str) -> bool:

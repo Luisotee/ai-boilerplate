@@ -40,6 +40,7 @@ from ..config import settings
 from ..database import init_db
 from ..instrument import setup_instrumentation
 from ..logger import logger
+from ..monitoring import capture_exception, init_sentry
 from ..process_heartbeat import run_heartbeat
 from ..streams.broadcast_consumer import run_broadcast_consumer
 from ..streams.consumer import run_stream_consumer
@@ -78,6 +79,7 @@ async def main() -> int:
     # This is the process that actually runs the Pydantic AI agent, so it is the
     # one that emits the token-usage and cost metrics.
     setup_instrumentation("ai-api-worker")
+    init_sentry("worker")
 
     # Load the bot plugin (no-op when BOT is empty) before touching the DB or
     # starting any consumer: it adds tools, settings and worker tasks.
@@ -125,6 +127,7 @@ async def main() -> int:
         for task in done:
             exc = task.exception()
             if exc:
+                capture_exception(exc)
                 logger.error(f"Worker task {task.get_name()} crashed, shutting down", exc_info=exc)
             else:
                 logger.error(f"Worker task {task.get_name()} exited unexpectedly, shutting down")

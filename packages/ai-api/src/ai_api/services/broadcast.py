@@ -278,20 +278,28 @@ def plan_broadcast(
     *,
     cloud_deployed: bool = False,
     campaign_opt_outs: frozenset | set = frozenset(),
+    respect_opt_out: bool = True,
 ) -> BroadcastPlan:
     """Turn audience rows into the recipient snapshot (pure).
 
     ``campaign_opt_outs``: ``users.id`` values that stopped this scheduled send;
     like the global flag, one opted-out row opts the whole person out.
+
+    ``respect_opt_out=False`` ignores both kinds of opt-out: used by a delivery
+    the recipient cannot unsubscribe from (a transactional system send).
     """
     selected = tuple(selected)
     plan = BroadcastPlan()
     for person in _people(users):
         plan.duplicates += len(person) - 1
-        if any(row.broadcast_opt_out for row in person):
+        if respect_opt_out and any(row.broadcast_opt_out for row in person):
             plan.opted_out += 1
             continue
-        if campaign_opt_outs and any(row.id in campaign_opt_outs for row in person):
+        if (
+            respect_opt_out
+            and campaign_opt_outs
+            and any(row.id in campaign_opt_outs for row in person)
+        ):
             plan.opted_out_campaign += 1
             continue
         user = person[0]

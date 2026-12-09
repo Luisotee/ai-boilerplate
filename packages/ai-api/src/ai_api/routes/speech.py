@@ -137,9 +137,7 @@ async def transcribe_audio_endpoint(
         if transcription_error:
             raise HTTPException(status_code=500, detail=transcription_error)
 
-        logger.info(
-            f'Transcription successful: "{transcription_text[:100]}..." ({len(transcription_text)} chars)'
-        )
+        logger.info(f"Transcription successful: {len(transcription_text)} chars")
 
         # Step 5: Return transcription ONLY
         return TranscribeResponse(

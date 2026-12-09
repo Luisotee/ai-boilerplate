@@ -13,6 +13,7 @@ from ..config import get_whatsapp_api_key, get_whatsapp_client_url, settings
 from ..database import SessionLocal, get_conversation_history, save_message
 from ..embeddings import create_embedding_service
 from ..formatting import markdown_to_whatsapp, render_reply
+from ..locale import t
 from ..logger import logger
 from ..plugins import ReplyDraft, reply_postprocessors, run_deps_extenders
 from ..queue.connection import get_redis_client
@@ -31,9 +32,7 @@ from .manager import enqueue_pdf_processing
 
 #: Reply delivered when the model chain fails. English, like every user-facing
 #: string in this template. Deliberately NOT saved to conversation history.
-MODEL_ERROR_FALLBACK_TEXT = (
-    "Sorry, something went wrong while processing your message. Please try again."
-)
+MODEL_ERROR_FALLBACK_TEXT = t("error.generic")
 
 
 async def process_chat_job_direct(
@@ -114,6 +113,12 @@ async def process_chat_job_direct(
 
     if image_sources is None:
         image_sources = [(job_id, image_mimetype, image_count)] if has_image else []
+
+    # The raw user text this run answers (a merged burst arrives already joined,
+    # with no sender prefix). Kept before a document hand-off replaces `message`
+    # with its acknowledgement prompt, so a plugin can match the reply to what
+    # the user actually wrote.
+    raw_user_text = message
 
     # Get Redis client with automatic cleanup
     async with get_redis_client() as redis:
@@ -209,7 +214,7 @@ async def process_chat_job_direct(
                                 f"[Job {job_id}] Failed to send failure reaction: {reaction_error}"
                             )
 
-                    full_response = f"Sorry, I couldn't process your document '{document_filename}'. Please try uploading it again."
+                    full_response = t("error.document_failed", filename=document_filename)
 
                     # Save response and return early
                     await save_job_chunk(redis, job_id, 0, full_response)
@@ -240,12 +245,7 @@ async def process_chat_job_direct(
                 # The document is parsed asynchronously, so the agent cannot read
                 # it yet: say so, instead of asking it to analyze content it can't
                 # see (which invites a made-up summary).
-                message = (
-                    f"I have uploaded a document called '{document_filename}'. It is being "
-                    "processed in the background and is not searchable yet. Acknowledge it "
-                    "briefly: I'll see a ✅ reaction on my message when it's ready (❌ if it "
-                    "fails), and then I can ask questions about it."
-                )
+                message = t("document.agent_prompt", filename=document_filename)
 
             # Step 3: Prepare agent dependencies
             agent_deps = AgentDeps(
@@ -263,6 +263,8 @@ async def process_chat_job_direct(
                 job_id=job_id,
                 user_message_id=user_message_id,
                 answered_message_ids=[str(i) for i in answered_ids],
+                user_text=raw_user_text,
+                sends_reply_media=chat_surface,
             )
 
             # Plugin deps extenders see the job's x_* fields before the run.
@@ -527,7 +529,8 @@ async def process_chat_job_direct(
                         "total_chunks": chunk_index,
                         "user_message_id": user_message_id,
                         "status": "failed",
-                        "error": str(e),
+                        # Not str(e): it reaches the clients via GET /chat/job.
+                        "error": "chat job crashed",
                     },
                 )
                 logger.info(f"[Job {job_id}] Wrote failed-status metadata")

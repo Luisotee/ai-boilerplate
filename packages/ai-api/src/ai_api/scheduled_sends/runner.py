@@ -39,6 +39,7 @@ from ..database import (
     ScheduledSendRunText,
     SessionLocal,
 )
+from ..locale import t as translate
 from ..logger import logger
 from ..runtime_config import runtime_config
 from ..services.broadcast import PLATFORMS, probe_platforms
@@ -47,6 +48,7 @@ from ..services.scheduled_tasks import utcnow, zone
 from .agent_run import generate_text
 from .planning import (
     SKIP_GENERATION_FAILED,
+    SKIP_NO_REGION,
     broadcast_audience,
     chat_type_of,
     plan_send,
@@ -72,7 +74,7 @@ def footer_for(number: int) -> str:
     """``broadcast_footer`` + this send's own opt-out line, as snapshotted on its broadcast."""
     base = (runtime_config.get("broadcast_footer") or "").strip()
     extra = (runtime_config.get("scheduled_send_footer") or "").strip()
-    extra = extra.replace("{number}", str(number))
+    extra = extra.replace("{number}", str(number)).replace("{numero}", str(number))
     return "\n".join(part for part in (base, extra) if part)
 
 
@@ -97,7 +99,11 @@ def fire_due(now: datetime | None = None) -> int:
     try:
         due = (
             db.query(ScheduledSend)
-            .filter(ScheduledSend.status == "active", ScheduledSend.next_run_at <= now)
+            .filter(
+                ScheduledSend.status == "active",
+                ScheduledSend.next_run_at <= now,
+                ScheduledSend.system_key.is_(None),
+            )
             .order_by(ScheduledSend.next_run_at)
             .limit(BATCH_SIZE)
             .with_for_update(skip_locked=True)
@@ -273,6 +279,8 @@ class SendSnapshot:
     chat_jids: list[str] | None
     platforms: list[str] | None
     status: str
+    regions: list[str] | None = None
+    system_key: str | None = None
 
     @classmethod
     def of(cls, send: ScheduledSend) -> SendSnapshot:
@@ -286,6 +294,8 @@ class SendSnapshot:
             chat_jids=list(send.chat_jids) if send.chat_jids else None,
             platforms=list(send.platforms) if send.platforms else None,
             status=send.status,
+            regions=list(send.regions) if send.regions else None,
+            system_key=send.system_key,
         )
 
 
@@ -298,6 +308,7 @@ class Target:
     address: str
     skip_reason: str | None = None
     text: str | None = None
+    region: str | None = None
 
 
 @dataclass
@@ -362,31 +373,46 @@ async def write_texts(
     *,
     run_id: uuid.UUID | None = None,
 ) -> tuple[list[ScheduledSendRunText], int]:
-    """Prompt sends: one agent run per chat type in the audience. Returns (texts, ok slices)."""
-    slices: dict[str, list[Target]] = {}
+    """Prompt sends: one agent run per (region, chat type) slice of the audience.
+
+    Returns ``(texts, ok slices)``. With a region provider every target needs a
+    region; one without it is skipped as ``no_region`` rather than sent a
+    generic text.
+    """
+    from ..plugins import region_provider
+
+    has_regions = region_provider() is not None
+    slices: dict[tuple[str | None, str], list[Target]] = {}
     for t in targets:
-        if t.skip_reason is None:
-            slices.setdefault(chat_type_of(t.address), []).append(t)
+        if t.skip_reason is not None:
+            continue
+        if has_regions and t.region is None:
+            t.skip_reason = SKIP_NO_REGION
+            continue
+        slices.setdefault((t.region, chat_type_of(t.address)), []).append(t)
     gate = asyncio.Semaphore(AGENT_RUN_CONCURRENCY)
 
-    async def one(chat_type):
+    async def one(slice_key):
+        region, chat_type = slice_key
         async with gate:
-            return chat_type, await generate_text(
+            return slice_key, await generate_text(
                 content=snap.content,
                 chat_type=chat_type,
                 http_client=http_client,
                 run_id=str(run_id) if run_id is not None else None,
+                region=region,
             )
 
     rows: list[ScheduledSendRunText] = []
     ok = 0
-    for chat_type, generated in await asyncio.gather(*(one(k) for k in sorted(slices))):
+    keys = sorted(slices, key=lambda k: (k[0] or "", k[1]))
+    for (region, chat_type), generated in await asyncio.gather(*(one(k) for k in keys)):
         rows.append(
             ScheduledSendRunText(
-                region=None, chat_type=chat_type, text=generated.text, error=generated.error
+                region=region, chat_type=chat_type, text=generated.text, error=generated.error
             )
         )
-        for t in slices[chat_type]:
+        for t in slices[(region, chat_type)]:
             if generated.text is None:
                 t.skip_reason = SKIP_GENERATION_FAILED
             else:
@@ -396,7 +422,13 @@ async def write_texts(
 
 
 def hand_over(
-    run_id: uuid.UUID, token: datetime, snap: SendSnapshot, prepared: Prepared
+    run_id: uuid.UUID,
+    token: datetime,
+    snap: SendSnapshot,
+    prepared: Prepared,
+    *,
+    footer: str | None = None,
+    in_transaction=None,
 ) -> uuid.UUID | None:
     """Insert the broadcast and mark the run delivering, all in one transaction.
 
@@ -419,7 +451,7 @@ def hand_over(
             return None
         broadcast = Broadcast(
             text=prepared.broadcast_text,
-            footer=footer_for(snap.number),
+            footer=footer_for(snap.number) if footer is None else footer,
             audience=prepared.audience,
             platforms=prepared.platforms,
             status="queued",
@@ -458,6 +490,8 @@ def hand_over(
             db.rollback()
             logger.warning("Scheduled send run %s: claim lost before hand-over", run_id)
             return None
+        if in_transaction is not None:
+            in_transaction(db, broadcast)
         db.commit()
         return broadcast.id
     except Exception:
@@ -522,7 +556,7 @@ async def prepare_run(run_id: uuid.UUID, token: datetime, http_client: httpx.Asy
         broadcast_text = (
             made[0]
             if len(made) == 1
-            else f"(Scheduled message «{snap.name}»: {len(made)} versions, one per chat type)"
+            else translate("sched_agent.multi_summary", name=snap.name, count=len(made))
         )
 
     if not any(t.skip_reason is None for t in targets):

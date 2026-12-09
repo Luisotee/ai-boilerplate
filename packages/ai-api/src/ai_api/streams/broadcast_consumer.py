@@ -60,7 +60,6 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 from redis.asyncio import Redis
-from sqlalchemy import func
 
 from ..broadcast_pacing import (
     PacingSettings,
@@ -74,6 +73,7 @@ from ..broadcast_pacing import (
 )
 from ..config import get_whatsapp_api_key, get_whatsapp_client_url, settings
 from ..database import (
+    BaileysSendLog,
     Broadcast,
     BroadcastLaneState,
     BroadcastRecipient,
@@ -615,27 +615,45 @@ def _pacing_settings() -> PacingSettings:
     )
 
 
+#: BaileysSendLog rows are pruned after 48h; the cap only looks back 24h.
+SEND_LOG_RETENTION = timedelta(hours=48)
+
+
 def _baileys_cap_wait_seconds() -> float:
-    """Seconds until the rolling 24h Baileys cap frees a slot (0 = send now)."""
+    """Seconds until the rolling 24h Baileys cap frees a slot (0 = send now).
+
+    The cap is a budget for the whole WhatsApp account: broadcast sends AND the
+    alerts, summaries and scheduled tasks in ``baileys_send_log`` count. Alerts
+    are never held back, so the count can exceed the limit; the lane then waits
+    until enough sends age out of the window, not just the oldest one.
+    """
     limit = runtime_config.get("broadcast_daily_limit")
     if not limit or limit <= 0:
         return 0.0
-    since = _utcnow() - timedelta(days=1)
+    now = _utcnow()
+    since = now - timedelta(days=1)
     db = SessionLocal()
     try:
-        count, oldest = (
-            db.query(func.count(BroadcastRecipient.id), func.min(BroadcastRecipient.sent_at))
+        db.query(BaileysSendLog).filter(BaileysSendLog.sent_at < now - SEND_LOG_RETENTION).delete(
+            synchronize_session=False
+        )
+        db.commit()
+        broadcast_sends = (
+            db.query(BroadcastRecipient.sent_at)
             .filter(
                 BroadcastRecipient.platform == "baileys",
                 BroadcastRecipient.sent_at >= since,
             )
-            .one()
+            .all()
         )
+        other_sends = db.query(BaileysSendLog.sent_at).filter(BaileysSendLog.sent_at >= since).all()
     finally:
         db.close()
-    if count < limit or oldest is None:
+    sends = sorted(sent_at for (sent_at,) in [*broadcast_sends, *other_sends])
+    if len(sends) < limit:
         return 0.0
-    return max(1.0, (oldest - since).total_seconds())
+    # A slot frees once all but (limit - 1) of the window's sends have aged out.
+    return max(1.0, (sends[len(sends) - limit] - since).total_seconds())
 
 
 def _set_lane_state(

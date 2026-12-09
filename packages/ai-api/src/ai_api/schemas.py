@@ -9,6 +9,15 @@ class ImageInput(BaseModel):
     mimetype: str = Field(..., description="Image MIME type (e.g., image/jpeg)")
 
 
+class LocationData(BaseModel):
+    """A location the user shared (pin), in WGS84 degrees."""
+
+    latitude: float = Field(..., ge=-90, le=90)
+    longitude: float = Field(..., ge=-180, le=180)
+    name: str | None = None
+    address: str | None = None
+
+
 class ChatRequest(BaseModel):
     whatsapp_jid: str = Field(..., description="User's WhatsApp JID")
     message: str = Field(..., description="User's message text")
@@ -40,6 +49,9 @@ class ChatRequest(BaseModel):
     )
     phone: str | None = Field(None, description="E.164 phone number (e.g., +5491126726818)")
     whatsapp_lid: str | None = Field(None, description="WhatsApp LID if known")
+    location: LocationData | None = Field(
+        None, description="Location pin shared with this message (platform reports)"
+    )
     client_id: Literal["baileys", "cloud", "telegram"] | None = Field(
         None,
         description="Chat client identifier for routing callbacks",
@@ -330,6 +342,8 @@ class SettingItem(BaseModel):
     type: Literal["str", "int", "float", "bool"]
     description: str
     choices: list[str] | None = Field(None, description="Allowed values, if constrained")
+    minimum: float | None = Field(None, description="Smallest accepted numeric value")
+    maximum: float | None = Field(None, description="Largest accepted numeric value")
     secret: bool = Field(False, description="True if the value is masked")
     processes: list[SettingProcessValue] = Field(
         default_factory=list,

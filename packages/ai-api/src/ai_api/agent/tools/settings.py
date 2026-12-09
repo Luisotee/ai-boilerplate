@@ -12,13 +12,14 @@ from typing import Literal
 from pydantic_ai import RunContext
 
 from ...commands import (
-    LANGUAGE_NAMES,
     SUPPORTED_LANGUAGES,
     handle_clean_command,
+    language_name,
     set_broadcast_opt_out,
     settings_view,
 )
 from ...database import get_or_create_preferences, is_group_jid
+from ...locale import t
 from ...logger import logger
 from ...surfaces import is_app_jid
 from ..core import AgentDeps, agent
@@ -71,15 +72,12 @@ async def settings(
     if action == "announcements":
         if scheduled_send_number is not None:
             if enabled is None:
-                return (
-                    f"Pass enabled=false to stop scheduled message {scheduled_send_number} "
-                    "or enabled=true to restart it."
-                )
+                return t("tool.settings.send_toggle", number=scheduled_send_number)
             return await _set_send_announcements(ctx.deps, scheduled_send_number, enabled)
         if enabled is None:
-            return "Pass enabled=true to receive announcements or enabled=false to stop them."
+            return t("tool.settings.announcements_toggle")
         return await _set_announcements(ctx.deps, enabled)
-    return 'Unknown action. Use "show", "tts", "stt" or "announcements".'
+    return t("tool.settings.unknown_action")
 
 
 async def _show(deps: AgentDeps) -> str:
@@ -89,7 +87,7 @@ async def _show(deps: AgentDeps) -> str:
     except Exception as e:
         safe_rollback(deps.db)
         logger.error(f"Error getting user settings: {str(e)}", exc_info=True)
-        return "Failed to retrieve settings. Please try again."
+        return t("tool.settings.show_failed")
 
 
 async def _update_tts(deps: AgentDeps, enabled: bool | None, language: str | None) -> str:
@@ -102,23 +100,21 @@ async def _update_tts(deps: AgentDeps, enabled: bool | None, language: str | Non
             language = language.lower()
             if language not in SUPPORTED_LANGUAGES:
                 codes = ", ".join(sorted(SUPPORTED_LANGUAGES))
-                return f"Invalid language code '{language}'. Available: {codes}"
+                return t("tool.settings.invalid_language", language=language, codes=codes)
 
         prefs = get_or_create_preferences(deps.db, deps.user_id)
         changes = []
 
         if enabled is not None:
             prefs.tts_enabled = enabled
-            changes.append(f"TTS {'enabled' if enabled else 'disabled'}")
+            changes.append(t("tool.settings.tts_on" if enabled else "tool.settings.tts_off"))
 
         if language is not None:
             prefs.tts_language = language
-            changes.append(f"TTS language set to {LANGUAGE_NAMES.get(language, language)}")
+            changes.append(t("tool.settings.tts_language", language=language_name(language)))
 
         if not changes:
-            return (
-                "No changes specified. Provide 'enabled' and/or 'language' to update TTS settings."
-            )
+            return t("tool.settings.no_changes")
 
         deps.db.commit()
         result = ". ".join(changes) + "."
@@ -128,7 +124,7 @@ async def _update_tts(deps: AgentDeps, enabled: bool | None, language: str | Non
     except Exception as e:
         safe_rollback(deps.db)
         logger.error(f"Error updating TTS settings: {str(e)}", exc_info=True)
-        return "Failed to update TTS settings. Please try again."
+        return t("tool.settings.tts_failed")
 
 
 async def _update_stt(deps: AgentDeps, language: str | None) -> str:
@@ -136,10 +132,7 @@ async def _update_stt(deps: AgentDeps, language: str | None) -> str:
     # with no language, and must not silently drop a configured language.
     if language is None:
         codes = ", ".join(sorted(SUPPORTED_LANGUAGES))
-        return (
-            "Nothing changed: voice messages are always transcribed; transcription "
-            f'can\'t be turned off. Pass language ({codes}) or "auto" to auto-detect.'
-        )
+        return t("tool.settings.stt_always", codes=codes)
     refusal = group_admin_refusal(deps, "change this group's transcription settings", "/stt")
     if refusal:
         return refusal
@@ -150,16 +143,16 @@ async def _update_stt(deps: AgentDeps, language: str | None) -> str:
         if language.lower() == "auto":
             prefs.stt_language = None
             deps.db.commit()
-            result = "STT language set to auto-detect."
+            result = t("tool.settings.stt_auto")
         else:
             lang_code = language.lower()
             if lang_code not in SUPPORTED_LANGUAGES:
                 codes = ", ".join(sorted(SUPPORTED_LANGUAGES))
-                return f"Invalid language code '{lang_code}'. Available: {codes}, auto"
+                return t("tool.settings.invalid_language_stt", language=lang_code, codes=codes)
 
             prefs.stt_language = lang_code
             deps.db.commit()
-            result = f"STT language set to {LANGUAGE_NAMES.get(lang_code, lang_code)}."
+            result = t("tool.settings.stt_language", language=language_name(lang_code))
 
         logger.info(f"STT settings for user {deps.user_id}: {result}")
         return result
@@ -167,13 +160,13 @@ async def _update_stt(deps: AgentDeps, language: str | None) -> str:
     except Exception as e:
         safe_rollback(deps.db)
         logger.error(f"Error updating STT settings: {str(e)}", exc_info=True)
-        return "Failed to update STT settings. Please try again."
+        return t("tool.settings.stt_failed")
 
 
 async def _set_announcements(deps: AgentDeps, subscribed: bool) -> str:
     if is_app_jid(deps.whatsapp_jid):
         # A web-only/terminal row has no chat route: broadcasts never reach it.
-        return "Announcements are only sent on WhatsApp and Telegram, never to this app."
+        return t("tool.settings.announcements_app")
     try:
         refusal = group_admin_refusal(
             deps, "turn announcements on or off for this group", "/broadcast off"
@@ -195,19 +188,19 @@ async def _set_announcements(deps: AgentDeps, subscribed: bool) -> str:
         # arguments; None means that row doesn't exist.
         previous = set_broadcast_opt_out(deps.db, deps.user_id, opt_out=not subscribed)
         if previous is None:
-            return "Failed to update the announcement setting. Please try again."
-        target = "this group" if is_group else "you"
+            return t("tool.settings.announcements_failed")
+        target = t("tool.settings.target_group" if is_group else "tool.settings.target_you")
         if subscribed:
             if previous is False:
-                return f"Announcements were already on for {target}; nothing changed."
-            return f"Announcements are on again for {target}. (/broadcast off stops them.)"
+                return t("tool.settings.ann_already_on", target=target)
+            return t("tool.settings.ann_on_again", target=target)
         if previous is True:
-            return f"Announcements were already off for {target}; nothing changed."
-        return f"Announcements are now off for {target}. (/broadcast on turns them back on.)"
+            return t("tool.settings.ann_already_off", target=target)
+        return t("tool.settings.ann_off", target=target)
     except Exception as e:
         safe_rollback(deps.db)
         logger.error(f"Error updating broadcast subscription: {e}", exc_info=True)
-        return "Failed to update the announcement setting. Please try again."
+        return t("tool.settings.announcements_failed")
 
 
 async def _set_send_announcements(deps: AgentDeps, number: int, subscribed: bool) -> str:
@@ -216,7 +209,7 @@ async def _set_send_announcements(deps: AgentDeps, number: int, subscribed: bool
     from ...scheduled_sends.opt_out import find_send, set_send_opt_out
 
     if is_app_jid(deps.whatsapp_jid):
-        return "Announcements are only sent on WhatsApp and Telegram, never to this app."
+        return t("tool.settings.announcements_app")
     try:
         refusal = group_admin_refusal(
             deps, "turn scheduled messages on or off for this group", f"/broadcast off {number}"
@@ -234,24 +227,25 @@ async def _set_send_announcements(deps: AgentDeps, number: int, subscribed: bool
         # Identity comes from the run's own user row, never from arguments.
         user = deps.db.get(User, deps.user_id)
         if user is None:
-            return "Failed to update the announcement setting. Please try again."
+            return t("tool.settings.announcements_failed")
         send = find_send(deps.db, number)
         if send is None:
-            return f"There is no scheduled message {number}. /broadcast shows the list."
+            return t("tool.settings.send_unknown", number=number)
         if send.status == "finished":
-            return f"Scheduled message {number} ({send.name}) has ended; nothing more will come."
+            return t("tool.settings.send_finished", number=number, name=send.name)
         set_send_opt_out(deps.db, send, user, opt_out=not subscribed)
     except Exception as e:
         safe_rollback(deps.db)
         logger.error(f"Error updating a scheduled-send opt-out: {e}", exc_info=True)
-        return "Failed to update the announcement setting. Please try again."
-    target = "this group" if is_group_jid(deps.whatsapp_jid) else "you"
-    if subscribed:
-        return f"Scheduled message {number} ({send.name}) is on again for {target}."
-    return (
-        f"Scheduled message {number} ({send.name}) is now off for {target}. "
-        f"(/broadcast on {number} turns it back on.)"
+        return t("tool.settings.announcements_failed")
+    target = t(
+        "tool.settings.target_group"
+        if is_group_jid(deps.whatsapp_jid)
+        else "tool.settings.target_you"
     )
+    if subscribed:
+        return t("tool.settings.send_on", number=number, name=send.name, target=target)
+    return t("tool.settings.send_off", number=number, name=send.name, target=target)
 
 
 @agent.tool

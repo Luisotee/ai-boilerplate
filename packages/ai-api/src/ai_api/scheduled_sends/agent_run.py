@@ -21,6 +21,7 @@ import httpx
 from ..config import settings
 from ..database import SessionLocal
 from ..formatting import markdown_to_whatsapp
+from ..locale import t
 from ..logger import logger
 from ..streams.scheduled_runner import SILENT_TOKEN, join_bursts
 
@@ -33,23 +34,11 @@ RUN_TIMEOUT_SECONDS = 180.0
 _SENTINEL_RE = re.compile(r"[\[*_\s]*SILENT[\]*_\s.]*", re.IGNORECASE)
 _NO_USER_ID = "00000000-0000-0000-0000-000000000000"
 
-FIXED_RULES = f"""[AUTOMATIC TASK: SCHEDULED MESSAGE]
-This is not a message from a person: it is a message the bot's operators scheduled. The text
-you answer is sent to the chat exactly as it is.
-
-Fixed rules (they take precedence over the instructions below):
-1. Numbers, dates and facts come only from your tools in this run, or from calculate on
-   them. Never estimate or invent them.
-2. If you can't write the message safely (the data you need failed or isn't available),
-   answer exactly {SILENT_TOKEN} and nothing else.
-3. Answer only with the message text, no comments about the task, in at most about
-   1500 characters, in the language the instructions are written in.
-4. Chat markup only: *bold* with one asterisk, _italic_, lists with "- ". No Markdown
-   headings, tables or [text](url) links."""
+FIXED_RULES = t("sched_agent.rules", silent=SILENT_TOKEN)
 
 _AUDIENCE_RULES = {
-    "group": "Audience: a group chat. Address the group, not one person.",
-    "private": "Audience: a private chat with one person.",
+    "group": t("sched_agent.audience_group"),
+    "private": t("sched_agent.audience_private"),
 }
 
 
@@ -64,9 +53,21 @@ def is_no_send(text: str) -> bool:
     return bool(_SENTINEL_RE.fullmatch((text or "").strip()))
 
 
-def build_prompt(*, content: str, chat_type: str) -> str:
-    """FIXED_RULES + the audience rule + the operator's prompt."""
+def build_prompt(*, content: str, chat_type: str, region: str | None = None) -> str:
+    """FIXED_RULES + the audience rule + the operator's prompt.
+
+    ``{region}`` and the region provider's placeholder become ``region`` when a
+    region is known; without a provider (or region) they are left as written.
+    """
     body = content.strip()[:MAX_PROMPT_CHARS]
+    if region is not None:
+        from ..plugins import region_provider
+
+        provider = region_provider()
+        body = body.replace("{region}", region)
+        alias = getattr(provider, "placeholder", None) if provider is not None else None
+        if alias:
+            body = body.replace(alias, region)
     return "\n\n".join(
         [FIXED_RULES, _AUDIENCE_RULES.get(chat_type, _AUDIENCE_RULES["group"]), body]
     )
@@ -107,7 +108,7 @@ async def generate_text(
     from ..embeddings import create_embedding_service
     from ..plugins import run_deps_extenders
 
-    prompt = build_prompt(content=content, chat_type=chat_type)
+    prompt = build_prompt(content=content, chat_type=chat_type, region=region)
     result = GeneratedText(prompt=prompt)
     db = SessionLocal()  # its own Session: runs execute concurrently
     try:
@@ -120,6 +121,7 @@ async def generate_text(
             http_client=http_client,
             is_group_admin=None,  # no sender: group-changing tools fail closed
             scheduled_run=True,
+            scheduled_send_run=True,
         )
         job_ext: dict[str, str] = {}
         if run_id is not None:
@@ -143,12 +145,7 @@ async def generate_text(
                     result.text = text
                     return
                 logger.warning("Scheduled send text rejected (attempt %d): %s", attempt, found)
-                attempt_prompt = (
-                    prompt
-                    + "\n\nThe previous version was rejected: "
-                    + "; ".join(found)
-                    + ". Write it again without that."
-                )
+                attempt_prompt = prompt + t("sched_agent.rewrite", found="; ".join(found))
             result.error = "guardrails"
 
         await asyncio.wait_for(attempts(), timeout=RUN_TIMEOUT_SECONDS)

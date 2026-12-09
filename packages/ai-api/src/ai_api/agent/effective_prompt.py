@@ -22,6 +22,7 @@ from pydantic_ai.usage import RunUsage
 
 from .. import surfaces as surfaces_module
 from ..database import is_group_jid
+from ..locale import t
 from ..services import shared_groups as shared_groups_module
 from ..surfaces import CLI_CLIENT_ID, CLI_JID_PREFIX, WEB_CLIENT_ID, WEB_JID_PREFIX
 from . import prompt as prompt_module
@@ -139,7 +140,7 @@ def _base_blocks(db) -> list[Block]:
             Block(
                 "whole_override",
                 "section",
-                "Whole prompt (override)",
+                t("prompt.whole_override"),
                 resolved.text,
                 "override",
                 True,

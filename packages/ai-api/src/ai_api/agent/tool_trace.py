@@ -40,6 +40,8 @@ from pydantic_ai import (
     ToolReturnPart,
 )
 
+from ..locale import t
+
 logger = logging.getLogger(__name__)
 
 # Tools whose result is kept: non-personal data and arithmetic. Keep it short:
@@ -60,12 +62,9 @@ READ_TOOLS: set[str] = {
 # The writes among RESULT_TOOLS whose (small) result is never omitted. None today:
 # a fork with a write tool returning a short confirmation lists it here.
 WRITE_RESULT_TOOLS: set[str] = set()
-RESULT_NOT_KEPT = "(result not kept in the history; call the tool again if you need it)"
-CALL_MADE = (
-    "(called in this reply; the result was not kept in the history, see the reply. "
-    "Do not repeat it without a new request.)"
-)
-RESULT_OMITTED = "(result omitted: old reply; call the tool again if you need it)"
+RESULT_NOT_KEPT = t("trace.result_not_kept")
+CALL_MADE = t("trace.call_made")
+RESULT_OMITTED = t("trace.result_omitted")
 #: Reads and results kept per reply (the last ones); writes are counted apart.
 MAX_CALLS = 6
 #: Writes kept per reply (the last ones), so a send's marker isn't pushed out by reads.
@@ -78,7 +77,7 @@ MAX_RESULT_CHARS = 1500
 ROW_RESULT_CHARS = 3000
 #: Tool-backed replies, newest first, whose results a history replays.
 RESULT_ROWS = 3
-TRUNCATED = "…[truncated]"
+TRUNCATED = t("trace.truncated")
 
 
 _DROP = object()

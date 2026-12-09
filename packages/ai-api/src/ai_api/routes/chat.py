@@ -25,6 +25,7 @@ from ..deps import UPLOAD_DIR, limiter
 from ..embeddings import create_embedding_service
 from ..formatting import markdown_to_whatsapp
 from ..kb_models import KnowledgeBaseDocument
+from ..locale import t
 from ..logger import logger
 from ..plugins import (
     ChatTurn,
@@ -67,6 +68,19 @@ from ..whatsapp import create_whatsapp_client
 from ..whitelist import Whitelist, chat_in_scope, parse_whitelist
 
 router = APIRouter()
+
+
+def _location_marker(location) -> str:
+    """The saved-text line for a shared pin (empty when there is none).
+
+    Saved with the user's message so the model sees where it was sent, and so
+    the *next* message's history still carries it.
+    """
+    if location is None:
+        return ""
+    marker = t("location.marker", latitude=location.latitude, longitude=location.longitude)
+    extra = " ".join(part for part in (location.name, location.address) if part)
+    return f"{marker} ({extra})" if extra else marker
 
 
 @functools.lru_cache(maxsize=1)
@@ -372,7 +386,7 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
     images.extend({"data": i.data, "mimetype": i.mimetype} for i in chat_request.images or [])
     has_image = bool(images)
     logger.info(
-        f"Received request from {chat_request.whatsapp_jid}: {chat_request.message[:50]}... (has_image={has_image})"
+        f"Received request from {chat_request.whatsapp_jid}: {len(chat_request.message)} chars (has_image={has_image})"
     )
 
     if not _is_allowed(request, chat_request.whatsapp_jid, chat_request.phone):
@@ -502,6 +516,10 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                 if chat_request.sender_name
                 else chat_request.message
             )
+
+        marker = _location_marker(chat_request.location)
+        if marker:
+            content = f"{content}\n{marker}"
 
         # Get or create user
         user = get_or_create_user(
@@ -875,6 +893,9 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
             if chat_request.sender_name
             else chat_request.message
         )
+        marker = _location_marker(chat_request.location)
+        if marker:
+            content = f"{content}\n{marker}"
         content = apply_redactors(content)
 
         # Generate embedding for user message using embedding service
@@ -955,6 +976,7 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
                 whatsapp_client=whatsapp_client,
                 current_message_id=chat_request.whatsapp_message_id,
                 client_id=chat_request.client_id,
+                user_text=chat_request.message,
             )
             await run_deps_extenders(turn.job_ext, agent_deps)
 

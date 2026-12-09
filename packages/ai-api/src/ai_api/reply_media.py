@@ -21,15 +21,23 @@ from, so a directive can never reach another conversation.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from dataclasses import dataclass
 
 from redis.asyncio import Redis
 
 from .formatting import _CODE_FENCE_RE, _INLINE_CODE_RE, markdown_to_whatsapp
+from .locale import t
 from .logger import logger
 from .queue.utils import MAX_JOB_MEDIA, save_job_media
-from .safe_fetch import FetchedImage, ImageFetchError, fetch_public_image
+from .safe_fetch import (
+    MAX_IMAGE_BYTES,
+    FetchedImage,
+    ImageFetchError,
+    _sniff,
+    fetch_public_image,
+)
 
 #: WhatsApp and Telegram both cap media captions at 1,024 characters.
 MAX_CAPTION_CHARS = 1024
@@ -55,6 +63,9 @@ MAX_CANDIDATES = 2 * MAX_JOB_MEDIA
 class ReplyImage:
     url: str
     caption: str = ""
+    #: Bytes a tool generated or received, sent without fetching a URL. Only
+    #: JPEG and PNG under MAX_IMAGE_BYTES are accepted (clients can send those).
+    data: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +89,24 @@ class ReplyMedia:
     #: Lines to append to the saved/embedded history copy of the reply: one
     #: `![caption](url)` per image sent.
     history_lines: list[str]
+
+
+def _own_image(image: ReplyImage) -> FetchedImage:
+    """Validate a tool-provided image's bytes (size and magic); raise otherwise."""
+    data = image.data or b""
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ImageFetchError("image too large")
+    mimetype = _sniff(data)
+    if mimetype is None:
+        raise ImageFetchError("not a JPEG or PNG image")
+    return FetchedImage(data=data, mimetype=mimetype)
+
+
+def _dedup_key(image: ReplyImage) -> str:
+    """URL when there is one, otherwise the digest of the bytes (tool images)."""
+    if image.url:
+        return image.url
+    return "data:" + hashlib.sha256(image.data or b"").hexdigest()
 
 
 def _clean_caption(caption: str) -> str:
@@ -182,16 +211,23 @@ async def collect_reply_media(
     wanted: list[ReplyImage] = []
     seen: set[str] = set()
     for image in [*(extra or []), *(d.image for d in directives)]:
-        if image.url in seen or len(wanted) >= MAX_CANDIDATES:
+        key = _dedup_key(image)
+        if key in seen or len(wanted) >= MAX_CANDIDATES:
             continue
-        seen.add(image.url)
-        wanted.append(ReplyImage(url=image.url, caption=_clean_caption(image.caption)))
+        seen.add(key)
+        wanted.append(
+            ReplyImage(url=image.url, caption=_clean_caption(image.caption), data=image.data)
+        )
 
     if not wanted:
         return ReplyMedia(text=text, media=[], history_lines=[])
 
     results = await asyncio.gather(
-        *(fetch_public_image(image.url) for image in wanted), return_exceptions=True
+        *(
+            _own_image(image) if image.data is not None else fetch_public_image(image.url)
+            for image in wanted
+        ),
+        return_exceptions=True,
     )
 
     media: list[dict] = []
@@ -224,8 +260,17 @@ async def collect_reply_media(
             }
         )
         delivered.add(image.url)
-        # The directive itself, so the model's history shows the form that works.
-        history_lines.append(f"![{image.caption.replace(']', '')}]({image.url})")
+        # The directive itself, so the model's history shows the form that works;
+        # a tool-generated image has no URL, so it is labelled as already sent.
+        history_lines.append(
+            f"![{image.caption.replace(']', '')}]({image.url})"
+            if image.url
+            else (
+                t("reply_media.image_sent_caption", caption=image.caption)
+                if image.caption
+                else t("reply_media.image_sent")
+            )
+        )
 
     spans = [(d.start, d.end, d.replacement) for d in directives if d.image.url in delivered]
     new_text = _remove_spans(text, spans) if spans else text

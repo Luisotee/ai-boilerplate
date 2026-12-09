@@ -5,11 +5,43 @@ import wikipediaapi
 from pydantic_ai import RunContext
 from simpleeval import simple_eval
 
+from ...locale import t
 from ...logger import logger
 from ..core import AgentDeps, agent
 
 # Unit registry for conversions (created once at module load)
 ureg = pint.UnitRegistry()
+
+#: 16-point compass, clockwise from north.
+_COMPASS = (
+    "N",
+    "NNE",
+    "NE",
+    "ENE",
+    "E",
+    "ESE",
+    "SE",
+    "SSE",
+    "S",
+    "SSW",
+    "SW",
+    "WSW",
+    "W",
+    "WNW",
+    "NW",
+    "NNW",
+)
+
+
+def _wind_direction(degrees: float | None) -> str:
+    """Compass name for a wind bearing, localized (empty when unknown)."""
+    if degrees is None:
+        return ""
+    try:
+        index = round(float(degrees) / 22.5) % 16
+    except (TypeError, ValueError):
+        return ""
+    return t(f"weather.wind.{_COMPASS[index]}")
 
 
 @agent.tool
@@ -73,8 +105,13 @@ async def get_weather(ctx: RunContext[AgentDeps], city: str) -> str:
 
     try:
         # Step 1: Geocode city name to coordinates
-        geo_url = f"https://geocoding-api.open-meteo.com/v1/search?name={city}&count=1"
-        geo_resp = await ctx.deps.http_client.get(geo_url, timeout=10.0)
+        # Query values go through ``params`` (httpx encodes them): a city name must
+        # never become part of the URL, where ``&count=0`` or worse could be injected.
+        geo_resp = await ctx.deps.http_client.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": city, "count": 1},
+            timeout=10.0,
+        )
         geo_data = geo_resp.json()
 
         if not geo_data.get("results"):
@@ -89,18 +126,23 @@ async def get_weather(ctx: RunContext[AgentDeps], city: str) -> str:
         logger.info(f"Geocoded to: {city_name}, {country} ({lat}, {lon})")
 
         # Step 2: Get current weather
-        weather_url = (
-            f"https://api.open-meteo.com/v1/forecast?"
-            f"latitude={lat}&longitude={lon}&"
-            f"current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m"
+        weather_resp = await ctx.deps.http_client.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lat,
+                "longitude": lon,
+                "current": "temperature_2m,relative_humidity_2m,weather_code,"
+                "wind_speed_10m,wind_direction_10m",
+            },
+            timeout=10.0,
         )
-        weather_resp = await ctx.deps.http_client.get(weather_url, timeout=10.0)
         weather_data = weather_resp.json()
 
         current = weather_data["current"]
         temp = current["temperature_2m"]
         humidity = current["relative_humidity_2m"]
         wind = current["wind_speed_10m"]
+        wind_direction = _wind_direction(current.get("wind_direction_10m"))
         code = current["weather_code"]
 
         # Weather code to description
@@ -127,12 +169,14 @@ async def get_weather(ctx: RunContext[AgentDeps], city: str) -> str:
             96: "Thunderstorm with slight hail",
             99: "Thunderstorm with heavy hail",
         }
-        condition = conditions.get(code, "Unknown")
+        condition = (
+            t(f"weather.code.{code}") if code in conditions else conditions.get(code, "Unknown")
+        )
 
         result = (
             f"**{city_name}, {country}**\n"
             f"Temperature: {temp}°C\n"
-            f"Wind: {wind} km/h\n"
+            f"Wind: {wind} km/h {wind_direction}\n"
             f"Humidity: {humidity}%\n"
             f"Conditions: {condition}"
         )

@@ -12,6 +12,7 @@ from redis.asyncio import Redis
 
 from ..config import settings
 from ..logger import logger
+from ..metrics import MESSAGES_PROCESSED_TOTAL
 from ..queue.utils import (
     delete_job_image,
     get_job_chunks,
@@ -598,6 +599,10 @@ async def process_single_message(user_id: str, message_id: str, data: dict):
     if is_scheduled_entry(data):
         await process_scheduled_run(_safe_decode(data.get(b"run_id"), "") or "")
         return
+    if settings.metrics_enabled:
+        MESSAGES_PROCESSED_TOTAL.labels(
+            _safe_decode(data.get(b"conversation_type")) or "unknown"
+        ).inc()
 
     try:
         kwargs = _job_kwargs(message_id, data)

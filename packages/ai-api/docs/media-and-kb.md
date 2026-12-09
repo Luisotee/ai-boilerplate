@@ -89,6 +89,10 @@ It reads at most `CHAT_PDF_STANDIN_MAX_PAGES` (100) pages and `CHAT_PDF_STANDIN_
 - Two jobs checked at the same moment each see the full balance, so the last one can still hit a real 402; it then fails without touching chunks.
 - The dashboard shows it: `GET /admin/overview` → `llama_credits` (`docs/admin-api.md`).
 
+## Reply images (tool-generated)
+
+A tool that returns an image (a chart, a screenshot) puts it in the reply draft's media, and the client sends it as a photo. `reply_media.collect_reply_media` keeps the raw `bytes` alongside the URL, deduplicates by URL (or by payload length when the tool supplied bytes), and the history line for a sent image is localized (`reply_media.image_sent`). Nothing is downloaded again from a URL the tool already fetched.
+
 ## Speech-to-text
 
 Groq Whisper (cloud, primary) plus an **optional** self-hosted Whisper server (speaches by default; any OpenAI-compatible endpoint works). `STT_PROVIDER` is `auto` | `groq` | `whisper`. In `auto` mode: with `GROQ_API_KEY` set, Groq runs and falls back to self-hosted on recoverable errors when `WHISPER_BASE_URL` is also set; with only `WHISPER_BASE_URL`, self-hosted runs alone; with neither, `/transcribe` returns 503. Start the self-hosted container with `docker compose --profile whisper up -d`.
