@@ -725,7 +725,7 @@ class ScheduledTask(Base):
     # Consecutive runs that failed IN THE AGENT (status FAILED, error AGENT_FAILED).
     # A separate counter: one broken prompt should not disable a task whose
     # deliveries are fine, and a delivery outage should not count as agent failure.
-    consecutive_agent_failures = Column(Integer, nullable=False, default=0)
+    consecutive_agent_failures = Column(Integer, nullable=False, default=0, server_default=text("0"))
     run_count = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
