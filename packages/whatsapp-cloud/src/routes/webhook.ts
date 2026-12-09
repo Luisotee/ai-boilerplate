@@ -15,6 +15,7 @@ import type { WebhookBody } from '../utils/message.js';
 import { WebhookBodySchema } from '../schemas/webhook.js';
 import { sendReaction, sendText, sendTypingIndicator } from '../services/graph-api.js';
 import { handleTextMessage } from '../handlers/text.js';
+import { messagesReceived } from '../metrics.js';
 import { extractAndTranscribeAudio } from '../handlers/audio.js';
 import { extractImageData } from '../handlers/image.js';
 import { extractDocumentData } from '../handlers/document.js';
@@ -179,6 +180,7 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
     const senderPhone = getSenderPhone(message);
     const senderName = getSenderName(contact);
     const messageId = message.id;
+    messagesReceived.inc({ type: message.type, conversation_type: 'private' });
 
     // Whitelist check: skip non-whitelisted phones
     if (!(await passesWhitelist(senderPhone))) {

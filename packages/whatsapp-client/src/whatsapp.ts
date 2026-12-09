@@ -40,6 +40,7 @@ import { getLiveWhitelist } from './services/live-whitelist.js';
 import { resolveSenderGroupAdmin } from './services/group-admin.js';
 import { handleTextMessage } from './handlers/text.js';
 import { extractLocation, locationMarker } from './handlers/location.js';
+import { messagesReceived } from './metrics.js';
 import { transcribeAudioMessage } from './handlers/audio.js';
 import { extractImageData } from './handlers/image.js';
 import { extractDocumentData } from './handlers/document.js';
@@ -672,6 +673,19 @@ export async function initializeWhatsApp(): Promise<void> {
 
         // Normalize message content to handle wrappers (viewOnce, ephemeral, etc.)
         const normalizedMessage = normalizeMessageContent(msg.message);
+        const msgType = normalizedMessage?.imageMessage
+          ? 'image'
+          : normalizedMessage?.audioMessage
+            ? 'audio'
+            : normalizedMessage?.documentMessage
+              ? 'document'
+              : normalizedMessage?.locationMessage || normalizedMessage?.liveLocationMessage
+                ? 'location'
+                : 'text';
+        messagesReceived.inc({
+          type: msgType,
+          conversation_type: isGroup ? 'group' : 'private',
+        });
 
         // Determine whether the bot should respond in a group
         const botJid = stripDeviceSuffix(sock.user!.id);

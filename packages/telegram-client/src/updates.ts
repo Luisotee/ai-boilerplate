@@ -25,6 +25,7 @@ import { isWhitelisted, type Whitelist } from './utils/whitelist.js';
 import { getLiveWhitelist } from './services/live-whitelist.js';
 import { decideGroupGating } from './utils/gating.js';
 import { isSenderGroupAdmin } from './services/group-admin.js';
+import { messagesReceived } from './metrics.js';
 
 // "@bot, then the question": the sender's next group message after a mention
 // counts as addressed (utils/mention-window.ts). Keyed `<chat id>|<sender id>`.
@@ -109,6 +110,31 @@ async function handleAlbumPhoto(
 }
 
 export function registerUpdateHandlers(): void {
+  // Count every incoming message once, before any handler decides to skip it.
+  bot.use(async (ctx, next) => {
+    const message = ctx.message;
+    if (message) {
+      const type = message.location
+        ? 'location'
+        : message.contact
+          ? 'contact'
+          : message.photo
+            ? 'image'
+            : message.document
+              ? 'document'
+              : message.voice || message.audio
+                ? 'audio'
+                : message.text
+                  ? 'text'
+                  : 'other';
+      messagesReceived.inc({
+        type,
+        conversation_type: chatTypeToConversationType(ctx.chat?.type ?? 'private'),
+      });
+    }
+    await next();
+  });
+
   // ---------------- Account linking (phone share) ----------------
   // Registered FIRST: grammY runs middleware in registration order, and the
   // catch-all `message:text` below would otherwise forward /linkphone to the

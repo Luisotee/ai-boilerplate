@@ -11,6 +11,7 @@ import {
 import { sendReplyMedia } from '../utils/reply-media.js';
 import { config } from '../config.js';
 import { Sentry } from '../instrument.js';
+import { messagesSent } from '../metrics.js';
 import { locale } from '../locale.js';
 import { logger } from '../logger.js';
 import { sleep, splitResponseIntoBursts, stripSplitDelimiters } from '../utils/message-split.js';
@@ -176,6 +177,7 @@ export async function handleTextMessage(
           reply_parameters:
             i === 0 ? { message_id: messageId, allow_sending_without_reply: true } : undefined,
         });
+        messagesSent.inc({ type: 'text' });
         sentCount++;
       }
     } catch (burstErr) {
@@ -213,6 +215,7 @@ export async function handleTextMessage(
         const audioBuffer = await textToSpeech(stripSplitDelimiters(response), jid);
         if (audioBuffer) {
           await ctx.replyWithVoice(new InputFile(audioBuffer, 'reply.ogg'));
+          messagesSent.inc({ type: 'audio' });
           logger.info({ jid }, 'Voice message sent');
         } else {
           logger.warn({ jid }, 'TTS failed, text-only sent');
@@ -236,6 +239,7 @@ export async function handleTextMessage(
             item.caption || undefined,
             quote
           );
+          messagesSent.inc({ type: 'image' });
           quote = undefined;
         },
         text: async (fallback) => {

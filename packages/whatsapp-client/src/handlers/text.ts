@@ -11,6 +11,7 @@ import {
 import { sendReplyMedia } from '../utils/reply-media.js';
 import { config } from '../config.js';
 import { locale } from '../locale.js';
+import { messagesSent } from '../metrics.js';
 import { Sentry } from '../instrument.js';
 import { stripDeviceSuffix, isGroupChat, resolveParticipantJid } from '../utils/jid.js';
 import { getPushName, getSenderName } from '../utils/message.js';
@@ -183,6 +184,7 @@ export async function handleTextMessage(
           await sleep(delay);
         }
         await sendSerialized(whatsappJid, { text: chunks[i] });
+        messagesSent.inc({ type: 'text' });
         sentCount++;
       }
     } catch (burstErr) {
@@ -223,6 +225,7 @@ export async function handleTextMessage(
               mimetype: 'audio/ogg; codecs=opus',
               ptt: true, // Voice note
             });
+            messagesSent.inc({ type: 'audio' });
             logger.info({ whatsappJid }, 'Voice message sent');
           } else {
             logger.warn({ whatsappJid }, 'TTS failed, text-only sent');
@@ -236,12 +239,14 @@ export async function handleTextMessage(
     // Images last, through the per-chat send queue. Never throws.
     if (replyMedia) {
       await sendReplyMedia(replyMedia.jobId, replyMedia.media, {
-        image: (buffer, item) =>
-          sendSerialized(whatsappJid, {
+        image: (buffer, item) => {
+          messagesSent.inc({ type: 'image' });
+          return sendSerialized(whatsappJid, {
             image: buffer,
             mimetype: item.mimetype,
             caption: item.caption || undefined,
-          }),
+          });
+        },
         text: (fallback) => sendSerialized(whatsappJid, { text: fallback }),
       });
     }

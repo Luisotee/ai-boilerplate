@@ -16,3 +16,19 @@ export function hasValidApiKey(header: string | string[] | undefined, expected: 
   const wanted = Buffer.from(expected);
   return given.length === wanted.length && crypto.timingSafeEqual(given, wanted);
 }
+
+/**
+ * The key for `/metrics`: the `X-API-Key` header, or `Authorization: Bearer
+ * <key>`, because a Prometheus scraper (Grafana Alloy) can send a bearer token
+ * and not a custom header.
+ */
+export function hasValidMetricsKey(
+  headers: { 'x-api-key'?: string | string[]; authorization?: string | string[] },
+  expected: string
+): boolean {
+  if (hasValidApiKey(headers['x-api-key'], expected)) return true;
+  const auth = headers.authorization;
+  if (typeof auth !== 'string') return false;
+  const [scheme, token] = auth.split(' ', 2);
+  return scheme?.toLowerCase() === 'bearer' && hasValidApiKey(token, expected);
+}

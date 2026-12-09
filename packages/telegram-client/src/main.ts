@@ -1,7 +1,7 @@
 import './instrument.js';
 import { Sentry } from './instrument.js';
 import { config } from './config.js';
-import { hasValidApiKey } from './utils/api-key.js';
+import { hasValidApiKey, hasValidMetricsKey } from './utils/api-key.js';
 import { validateRequiredEnv } from './config-validation.js';
 import Fastify from 'fastify';
 import FastifySwagger from '@fastify/swagger';
@@ -22,6 +22,7 @@ import type { RunnerHandle } from '@grammyjs/runner';
 import { registerUpdateHandlers } from './updates.js';
 import { buildCommandMenu } from './utils/command-menu.js';
 import { registerHealthRoutes } from './routes/health.js';
+import { registerMetricsRoutes } from './routes/metrics.js';
 import { registerStatusRoutes } from './routes/status.js';
 import { registerWebhookRoutes } from './routes/webhook.js';
 import { registerMessagingRoutes } from './routes/messaging.js';
@@ -83,6 +84,14 @@ async function start() {
     ) {
       return;
     }
+    // /metrics takes the API key as X-API-Key or a bearer token for a scraper.
+    if (
+      config.metricsEnabled &&
+      path === '/metrics' &&
+      hasValidMetricsKey(request.headers, config.telegramApiKey)
+    ) {
+      return;
+    }
     if (!hasValidApiKey(request.headers['x-api-key'], config.telegramApiKey)) {
       app.log.warn({ url: request.url, ip: request.ip }, 'Unauthorized request');
       return reply.code(401).send({ error: 'Invalid or missing API key' });
@@ -100,6 +109,9 @@ async function start() {
     allowList: (req) =>
       req.url.split('?')[0].startsWith('/health') ||
       req.url.split('?')[0] === '/webhook' ||
+      (config.metricsEnabled &&
+        req.url.split('?')[0] === '/metrics' &&
+        hasValidMetricsKey(req.headers, config.telegramApiKey)) ||
       hasValidApiKey(req.headers['x-api-key'], config.telegramApiKey),
   });
 
@@ -170,6 +182,7 @@ async function start() {
   if (!polling) await registerWebhookRoutes(app);
   await registerMessagingRoutes(app);
   await registerMediaRoutes(app);
+  if (config.metricsEnabled) await registerMetricsRoutes(app);
 
   if (process.env.SENTRY_DSN_NODE) {
     Sentry.setupFastifyErrorHandler(app);

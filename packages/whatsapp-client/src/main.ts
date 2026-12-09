@@ -2,7 +2,7 @@ import './instrument.js';
 import { Sentry } from './instrument.js';
 import { installLibsignalConsoleFilter } from './utils/console-filter.js';
 import { config } from './config.js';
-import { hasValidApiKey } from './utils/api-key.js';
+import { hasValidApiKey, hasValidMetricsKey } from './utils/api-key.js';
 import { logger } from './logger.js';
 import Fastify from 'fastify';
 import FastifySwagger from '@fastify/swagger';
@@ -18,6 +18,7 @@ import {
 } from 'fastify-type-provider-zod';
 import { initializeWhatsApp, shutdownWhatsApp } from './whatsapp.js';
 import { registerHealthRoutes } from './routes/health.js';
+import { registerMetricsRoutes } from './routes/metrics.js';
 import { registerConnectionRoutes } from './routes/connection.js';
 import { registerMessagingRoutes } from './routes/messaging.js';
 import { registerMediaRoutes } from './routes/media.js';
@@ -107,9 +108,15 @@ async function start() {
 
   // API Key authentication hook
   app.addHook('onRequest', async (request, reply) => {
+    const path = request.url.split('?')[0];
+    if (path.startsWith('/health') || (config.docsEnabled && path.startsWith('/docs'))) {
+      return;
+    }
+    // /metrics takes the API key as X-API-Key or a bearer token for a scraper.
     if (
-      request.url.startsWith('/health') ||
-      (config.docsEnabled && request.url.startsWith('/docs'))
+      config.metricsEnabled &&
+      path === '/metrics' &&
+      hasValidMetricsKey(request.headers, config.whatsappApiKey)
     ) {
       return;
     }
@@ -130,6 +137,9 @@ async function start() {
     // throttle API-key guessing.
     allowList: (req) =>
       req.url.startsWith('/health') ||
+      (config.metricsEnabled &&
+        req.url.split('?')[0] === '/metrics' &&
+        hasValidMetricsKey(req.headers, config.whatsappApiKey)) ||
       hasValidApiKey(req.headers['x-api-key'], config.whatsappApiKey),
   });
 
@@ -196,6 +206,7 @@ async function start() {
   await registerMediaRoutes(app);
   await registerOperationsRoutes(app);
   await registerGroupsRoutes(app);
+  if (config.metricsEnabled) await registerMetricsRoutes(app);
 
   // Sentry Fastify error handler — must be registered after all routes
   if (process.env.SENTRY_DSN_NODE) {

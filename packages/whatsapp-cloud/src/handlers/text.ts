@@ -10,6 +10,7 @@ import {
 import { sendReplyMedia } from '../utils/reply-media.js';
 import { config } from '../config.js';
 import { locale } from '../locale.js';
+import { messagesSent } from '../metrics.js';
 import { Sentry } from '../instrument.js';
 import { phoneToJid, isGroupChat, phoneFromJid } from '../utils/jid.js';
 import { logger } from '../logger.js';
@@ -136,6 +137,7 @@ export async function handleTextMessage(
           await sleep(delay);
         }
         await graphApi.sendText(to, chunks[i]);
+        messagesSent.inc({ type: 'text' });
         sentCount++;
       }
     } catch (burstErr) {
@@ -173,6 +175,7 @@ export async function handleTextMessage(
         const audioBuffer = await textToSpeech(stripSplitDelimiters(response), whatsappJid);
         if (audioBuffer) {
           await graphApi.sendAudio(to, audioBuffer, 'audio/ogg; codecs=opus');
+          messagesSent.inc({ type: 'audio' });
           logger.info({ whatsappJid }, 'Voice message sent');
         } else {
           logger.warn({ whatsappJid }, 'TTS failed, text-only sent');
@@ -186,8 +189,10 @@ export async function handleTextMessage(
     // fetch only later by webhook, so the text fallback could not run). Never throws.
     if (replyMedia) {
       await sendReplyMedia(replyMedia.jobId, replyMedia.media, {
-        image: (buffer, item) =>
-          graphApi.sendImage(to, buffer, item.mimetype, item.caption || undefined),
+        image: (buffer, item) => {
+          messagesSent.inc({ type: 'image' });
+          return graphApi.sendImage(to, buffer, item.mimetype, item.caption || undefined);
+        },
         text: (fallback) => graphApi.sendText(to, fallback),
       });
     }

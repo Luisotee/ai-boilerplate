@@ -1,4 +1,5 @@
 import { config } from './config.js';
+import { aiApiPollDuration } from './metrics.js';
 import { locale } from './locale.js';
 import { logger } from './logger.js';
 import { fetchWithTimeout } from './utils/fetch.js';
@@ -234,50 +235,58 @@ export async function sendMessageToAI(
 
   logger.info({ job_id }, 'Job enqueued, polling for completion');
 
+  const pollTimer = aiApiPollDuration.startTimer();
+  let pollStatus: 'success' | 'error' = 'error';
   const startTime = Date.now();
   let iterations = 0;
 
-  while (iterations < config.polling.maxIterations) {
-    const elapsedMs = Date.now() - startTime;
-    if (elapsedMs >= config.polling.maxDurationMs) {
-      throw new PollTimeoutError(job_id, `${config.polling.maxDurationMs}ms`);
+  try {
+    while (iterations < config.polling.maxIterations) {
+      const elapsedMs = Date.now() - startTime;
+      if (elapsedMs >= config.polling.maxDurationMs) {
+        throw new PollTimeoutError(job_id, `${config.polling.maxDurationMs}ms`);
+      }
+
+      const statusResponse = await fetchWithTimeout(
+        `${config.aiApiUrl}/chat/job/${job_id}`,
+        { headers: aiApiHeaders() },
+        config.timeouts.polling
+      );
+
+      if (!statusResponse.ok) {
+        throw new Error(`Job status failed: ${statusResponse.status} ${statusResponse.statusText}`);
+      }
+
+      const status: JobStatus = await statusResponse.json();
+
+      if (status.silent) {
+        logger.info({ job_id, iterations, elapsedMs }, 'Job finished; reply delivered elsewhere');
+        pollStatus = 'success';
+        return null;
+      }
+
+      if (status.complete) {
+        logger.info({ job_id, iterations, elapsedMs }, 'Job completed');
+        if (status.media?.length) onMedia?.(job_id, status.media);
+        pollStatus = 'success';
+        return status.full_response || '';
+      }
+
+      // Terminal failure — bail out fast so the user gets the ❌ reaction within
+      // ~1s instead of waiting the full polling timeout.
+      if (status.status === 'failed') {
+        logger.error({ job_id, error: status.error }, 'Job failed');
+        throw new Error(status.error || 'AI processing failed');
+      }
+
+      iterations++;
+      await new Promise((resolve) => setTimeout(resolve, config.polling.intervalMs));
     }
 
-    const statusResponse = await fetchWithTimeout(
-      `${config.aiApiUrl}/chat/job/${job_id}`,
-      { headers: aiApiHeaders() },
-      config.timeouts.polling
-    );
-
-    if (!statusResponse.ok) {
-      throw new Error(`Job status failed: ${statusResponse.status} ${statusResponse.statusText}`);
-    }
-
-    const status: JobStatus = await statusResponse.json();
-
-    if (status.silent) {
-      logger.info({ job_id, iterations, elapsedMs }, 'Job finished; reply delivered elsewhere');
-      return null;
-    }
-
-    if (status.complete) {
-      logger.info({ job_id, iterations, elapsedMs }, 'Job completed');
-      if (status.media?.length) onMedia?.(job_id, status.media);
-      return status.full_response || '';
-    }
-
-    // Terminal failure — bail out fast so the user gets the ❌ reaction within
-    // ~1s instead of waiting the full polling timeout.
-    if (status.status === 'failed') {
-      logger.error({ job_id, error: status.error }, 'Job failed');
-      throw new Error(status.error || 'AI processing failed');
-    }
-
-    iterations++;
-    await new Promise((resolve) => setTimeout(resolve, config.polling.intervalMs));
+    throw new PollTimeoutError(job_id, `${config.polling.maxIterations} iterations`);
+  } finally {
+    pollTimer({ status: pollStatus });
   }
-
-  throw new PollTimeoutError(job_id, `${config.polling.maxIterations} iterations`);
 }
 
 /** Bytes of reply image `index` of a completed job (already SSRF-checked by ai-api). */
