@@ -234,6 +234,7 @@ _STRINGS: dict[str, dict[str, str]] = {
             "I'll let you know when it's ready."
         ),
         "notice.expired": "Sorry, I couldn't answer your message in time. Please send it again.",
+        "location.marker": "[Location: {latitude}, {longitude}]",
         "pdf.interrupted": (
             "Processing was interrupted repeatedly (worker restarted or ran out of memory)."
         ),
@@ -596,6 +597,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "notice.expired": (
             "Desculpe, não consegui responder sua mensagem a tempo. Envie-a novamente."
         ),
+        "location.marker": "[Localização: {latitude}, {longitude}]",
         "pdf.interrupted": (
             "O processamento foi interrompido repetidamente (worker reiniciado ou sem memória)."
         ),

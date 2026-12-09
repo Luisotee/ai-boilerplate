@@ -25,6 +25,7 @@ from ..deps import UPLOAD_DIR, limiter
 from ..embeddings import create_embedding_service
 from ..formatting import markdown_to_whatsapp
 from ..kb_models import KnowledgeBaseDocument
+from ..locale import t
 from ..logger import logger
 from ..plugins import (
     ChatTurn,
@@ -67,6 +68,19 @@ from ..whatsapp import create_whatsapp_client
 from ..whitelist import Whitelist, chat_in_scope, parse_whitelist
 
 router = APIRouter()
+
+
+def _location_marker(location) -> str:
+    """The saved-text line for a shared pin (empty when there is none).
+
+    Saved with the user's message so the model sees where it was sent, and so
+    the *next* message's history still carries it.
+    """
+    if location is None:
+        return ""
+    marker = t("location.marker", latitude=location.latitude, longitude=location.longitude)
+    extra = " ".join(part for part in (location.name, location.address) if part)
+    return f"{marker} ({extra})" if extra else marker
 
 
 @functools.lru_cache(maxsize=1)
@@ -499,6 +513,10 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                 else chat_request.message
             )
 
+        marker = _location_marker(chat_request.location)
+        if marker:
+            content = f"{content}\n{marker}"
+
         # Get or create user
         user = get_or_create_user(
             db,
@@ -864,6 +882,9 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
             if chat_request.sender_name
             else chat_request.message
         )
+        marker = _location_marker(chat_request.location)
+        if marker:
+            content = f"{content}\n{marker}"
         content = apply_redactors(content)
 
         # Generate embedding for user message using embedding service
