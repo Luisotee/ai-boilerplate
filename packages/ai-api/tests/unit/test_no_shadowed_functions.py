@@ -1,6 +1,6 @@
 """A module-level function defined twice silently replaces the first one.
 
-broadcast_consumer.py (curupira-bot and here) once had two ``_has_pending`` functions with different
+broadcast_consumer.py (the downstream bots repo and here) once had two ``_has_pending`` functions with different
 signatures: the second one won, and every call to the first raised TypeError in
 production. The mocked tests patched the name away, so nothing caught it.
 """

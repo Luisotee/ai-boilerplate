@@ -2,7 +2,7 @@
 
 The full Devflow rules summarised in the root `CLAUDE.md` / `AGENTS.md`.
 
-Work is tracked in **Devflow** (kanban), project **`CHATBOTS`** (org Terra Krya), shared by every bot repo (this one, curupira-bot, castanha-bot, fleetview), through the Devflow MCP server (the claude.ai Devflow connector in Claude Code, `flow-staging` in `agy`; both point at `https://staging.devflow.fractopia.org`). The board is in Brazilian Portuguese, so write titles, descriptions, comments and test instructions in pt-BR.
+Work is tracked in **Devflow** (kanban), project **`CHATBOTS`** (org Terra Krya), shared by every bot repo (this one, the downstream bots repo, fleetview), through the Devflow MCP server (the claude.ai Devflow connector in Claude Code, `flow-staging` in `agy`; both point at `https://staging.devflow.fractopia.org`). The board is in Brazilian Portuguese, so write titles, descriptions, comments and test instructions in pt-BR.
 
 - **Board**: the default `Desenvolvimento` board (id `6aa2e19c6bf0a8f157d443e7`; ignore the second board with the same name). Columns: `Aguardando na fila` (backlog) → `Aguardando desenvolver` → `Em desenvolvimento` → `Aguardando teste` → `Testando` → `Aguardando publicacao` → `Em producao`; the last two count as done. The `Ciclos` board groups the same tasks by sprint
 - **Before non-trivial work** (a feature, a bug fix, a migration): find the matching task and follow its description, often a markdown checklist to tick off. If none exists, create one: short title, markdown description, assignee `me`

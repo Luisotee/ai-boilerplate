@@ -4,7 +4,7 @@ A send is a fixed text or a prompt for the agent, on a schedule (once, daily,
 weekly, monthly in the bot's time zone), to an audience (private chats, groups,
 all, or a list of chats). The template has no region concept: ``regions`` is
 always null (a non-empty one is a 422) and the list says ``region_filter:
-false`` (an additive hint; castanha-bot answers true). The stream worker fires
+false`` (an additive hint; a bot plugin answers true). The stream worker fires
 it (``streams/scheduled_send_scheduler.py``) and every run is delivered as an
 ordinary broadcast, so pause/resume/cancel and the recipients of a run's
 delivery are the ``/admin/broadcasts/{broadcast_id}/…`` routes.
