@@ -46,7 +46,9 @@ def lock_drift(bot: Path, core: dict[str, set[str]]) -> list[str]:
     """Core-locked packages whose versions differ (or are absent) in the bot's lock."""
     lock = bot / "uv.lock"
     if not lock.is_file():
-        return [f"bot {bot.name} has no uv.lock: seed it with `cp packages/ai-api/uv.lock {lock.parent}/` then `uv lock --project {lock.parent}`"]
+        return [
+            f"bot {bot.name} has no uv.lock: seed it with `cp packages/ai-api/uv.lock {lock.parent}/` then `uv lock --project {lock.parent}`"
+        ]
     theirs = lock_versions(lock)
     drift = []
     for name, versions in sorted(core.items()):

@@ -1,16 +1,12 @@
 # Allowlist for the repo-root build context of packages/ai-api/Dockerfile.
 # Core files plus the selected bot's pyproject/lock/src; everything else is out.
+# Never re-include a folder itself (`!packages/ai-api`, `!bots/*/`): Docker then
+# takes everything under it, including a local .venv, .env or .env.local.
 **
-!packages
-!packages/ai-api
 !packages/ai-api/pyproject.toml
 !packages/ai-api/uv.lock
 !packages/ai-api/README.md
-!packages/ai-api/src
 !packages/ai-api/src/**
-!bots
-!bots/*/
 !bots/*/pyproject.toml
 !bots/*/uv.lock
-!bots/*/src
 !bots/*/src/**
