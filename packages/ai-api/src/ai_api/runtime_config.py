@@ -563,7 +563,7 @@ def add_plugin_specs(specs: Iterable[SettingSpec], source: BaseSettings) -> None
         PLUGIN_SOURCES[spec.key] = source
 
 
-def _source_value(key: str) -> Any:
+def source_value(key: str) -> Any:
     """The env/default value for ``key``: a plugin's source, else core settings."""
     source = PLUGIN_SOURCES.get(key)
     if source is not None:
@@ -663,12 +663,12 @@ class _RuntimeConfig:
         """Return the effective value for ``key`` (override if hot+present, else env)."""
         spec = REGISTRY_BY_KEY.get(key)
         if spec is None or not spec.hot:
-            return _source_value(key)
+            return source_value(key)
         self._ensure_fresh()
         # Snapshot the dict once: _refresh_locked rebinds self._overrides
         # atomically, so a concurrent refresh must not be observed mid-read.
         overrides = self._overrides
-        return overrides[key] if key in overrides else _source_value(key)
+        return overrides[key] if key in overrides else source_value(key)
 
     def current_overrides(self) -> dict[str, Any]:
         """Return a copy of the currently cached (hot) overrides."""

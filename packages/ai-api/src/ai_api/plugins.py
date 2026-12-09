@@ -698,10 +698,11 @@ def self_check() -> list[str]:
         inject_core_memory,
     )
 
-    known = (
-        set(agent._function_toolset.tools.keys()) if hasattr(agent, "_function_toolset") else None
-    )
-    if known is not None:
+    toolset = getattr(agent, "_function_toolset", None)
+    if toolset is None:
+        problems.append("cannot read the agent's tool set to validate scheduled tool names")
+    else:
+        known = set(toolset.tools.keys())
         for name in sorted(SCHEDULED_RUN_TOOLS | SCHEDULED_SEND_RUN_TOOLS):
             if name not in known:
                 problems.append(f"scheduled tool '{name}' is not registered on the agent")

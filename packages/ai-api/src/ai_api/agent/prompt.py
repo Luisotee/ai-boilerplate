@@ -263,6 +263,12 @@ def warn_on_stale(resolved: ResolvedPrompt, overrides: Mapping[str, Any]) -> Non
         )
 
 
+#: Core-only prompt, captured at import before any plugin adds sections. Kept for
+#: callers that read the module constant; use ``default_system_prompt()`` at runtime.
+DEFAULT_SYSTEM_PROMPT = default_system_prompt()
+DEFAULT_PROMPT_HASH = section_hash(DEFAULT_SYSTEM_PROMPT)
+
+
 def load_resolved_prompt(db) -> ResolvedPrompt:
     """The base prompt for this run: code defaults with the fresh overrides applied."""
     overrides = get_prompt_overrides(db)
