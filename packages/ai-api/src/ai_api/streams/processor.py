@@ -3,6 +3,7 @@ Core chat processing logic, called by the Redis Streams consumer.
 """
 
 import asyncio
+import dataclasses
 
 import httpx
 from pydantic_ai import UsageLimitExceeded
@@ -415,7 +416,8 @@ async def process_chat_job_direct(
             for postprocess in reply_postprocessors():
                 draft = await postprocess(draft)
             full_response = draft.text
-            reply_media.media = draft.media
+            # ReplyMedia is frozen: rebuild it with the post-processed media.
+            reply_media = dataclasses.replace(reply_media, media=list(draft.media))
             saved_tool_calls = draft.tool_calls
 
             delivered = render_reply(
