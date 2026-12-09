@@ -239,6 +239,8 @@ _STRINGS: dict[str, dict[str, str]] = {
             "Processing was interrupted repeatedly (worker restarted or ran out of memory)."
         ),
         "reply.image_link": "[Image couldn't be sent: {url}]",
+        "reply_media.image_sent": "[Image sent]",
+        "reply_media.image_sent_caption": "[Image sent: {caption}]",
         # -- traces --------------------------------------------------------
         "trace.tool_header": "Tool calls:",
         "trace.result_not_kept": (
@@ -602,6 +604,8 @@ _STRINGS: dict[str, dict[str, str]] = {
             "O processamento foi interrompido repetidamente (worker reiniciado ou sem memória)."
         ),
         "reply.image_link": "[Não foi possível enviar a imagem: {url}]",
+        "reply_media.image_sent": "[Imagem enviada]",
+        "reply_media.image_sent_caption": "[Imagem enviada: {caption}]",
         # -- traces --------------------------------------------------------
         "trace.tool_header": "Chamadas de ferramentas:",
         "trace.result_not_kept": (
