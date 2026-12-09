@@ -58,7 +58,7 @@ export async function extractAndTranscribeAudio(
     const result = await response.json();
     const transcription = result.transcription || null;
 
-    logger.info({ transcriptionLength: transcription.length }, 'Audio transcribed');
+    logger.info({ transcriptionLength: transcription?.length ?? 0 }, 'Audio transcribed');
     return transcription;
   } catch (error) {
     logger.error({ error, mediaId }, 'Error transcribing audio');

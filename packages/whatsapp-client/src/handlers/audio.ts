@@ -42,7 +42,7 @@ export async function transcribeAudioMessage(
 
     // Transcribe via API
     const transcription = await transcribeAudio(buffer, mimetype, filename);
-    logger.info({ transcriptionLength: transcription.length }, 'Audio transcribed');
+    logger.info({ transcriptionLength: transcription?.length ?? 0 }, 'Audio transcribed');
 
     return transcription;
   } catch (error) {

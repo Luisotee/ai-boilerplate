@@ -186,6 +186,7 @@ export async function handleTextMessage(
         { error: burstErr, jid, sentCount, totalChunks: chunks.length },
         'Burst send failed mid-stream; partial response delivered'
       );
+      Sentry.captureException(burstErr);
     }
 
     const partial = sentCount < chunks.length;
