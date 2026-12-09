@@ -9,6 +9,8 @@ import {
 } from '../api-client.js';
 import { sendReplyMedia } from '../utils/reply-media.js';
 import { config } from '../config.js';
+import { locale } from '../locale.js';
+import { Sentry } from '../instrument.js';
 import { phoneToJid, isGroupChat, phoneFromJid } from '../utils/jid.js';
 import { logger } from '../logger.js';
 import { splitResponseIntoBursts, stripSplitDelimiters, sleep } from '../utils/message-split.js';
@@ -62,7 +64,7 @@ export async function handleTextMessage(
 
   // Save-only mode: persist message to history without generating a response
   if (saveOnly) {
-    logger.debug({ whatsappJid, text: text.slice(0, 50) }, 'Saving group message to history');
+    logger.debug({ whatsappJid, textLength: text.length }, 'Saving group message to history');
     try {
       await sendMessageToAI(whatsappJid, text, {
         conversationType,
@@ -79,7 +81,13 @@ export async function handleTextMessage(
   }
 
   logger.info(
-    { from: whatsappJid, text, conversationType, hasImage: !!image, hasDocument: !!document },
+    {
+      from: whatsappJid,
+      textLength: text.length,
+      conversationType,
+      hasImage: !!image,
+      hasDocument: !!document,
+    },
     'Received message'
   );
 
@@ -141,12 +149,22 @@ export async function handleTextMessage(
       partial ? 'Partially sent AI response' : 'Sent AI response'
     );
 
+    // A truncated answer reads as a complete one — tell the user it stopped.
+    if (partial) {
+      try {
+        await graphApi.sendReaction(to, messageId, '❌');
+        await graphApi.sendText(to, locale.partialDelivery);
+      } catch (noticeError) {
+        logger.warn({ error: noticeError, to }, 'Failed to send partial-delivery notice');
+      }
+    }
+
     // --- Response delivered; failures below should NOT trigger error reaction ---
 
     // Check if TTS is enabled and send voice message
     try {
       // No voice note for an images-only reply (there is no text to read).
-      const prefs = response.trim() ? await getUserPreferences(whatsappJid) : null;
+      const prefs = !partial && response.trim() ? await getUserPreferences(whatsappJid) : null;
       if (prefs?.tts_enabled) {
         logger.info({ whatsappJid }, 'TTS enabled, generating voice message');
         const audioBuffer = await textToSpeech(stripSplitDelimiters(response), whatsappJid);
@@ -182,6 +200,7 @@ export async function handleTextMessage(
       return;
     }
     logger.error({ error, to, messageId }, 'Error handling text message');
+    Sentry.captureException(error);
     try {
       await graphApi.sendReaction(to, messageId, '\u274c');
     } catch (reactionError) {

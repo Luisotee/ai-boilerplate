@@ -173,10 +173,11 @@ async function start() {
   // API Key authentication hook
   // Excludes /health, /docs*, and /webhook (Meta needs unauthenticated access)
   app.addHook('onRequest', async (request, reply) => {
+    const path = request.url.split('?')[0];
     if (
-      request.url.startsWith('/health') ||
-      (config.docsEnabled && request.url.startsWith('/docs')) ||
-      request.url.startsWith('/webhook')
+      path.startsWith('/health') ||
+      (config.docsEnabled && path.startsWith('/docs')) ||
+      path === '/webhook'
     ) {
       return;
     }
@@ -196,8 +197,8 @@ async function start() {
     // requests get a 401 without ever being counted — the limiter does NOT
     // throttle API-key guessing.
     allowList: (req) =>
-      req.url.startsWith('/health') ||
-      req.url.startsWith('/webhook') ||
+      req.url.split('?')[0].startsWith('/health') ||
+      req.url.split('?')[0] === '/webhook' ||
       hasValidApiKey(req.headers['x-api-key'], config.whatsappApiKey),
   });
 

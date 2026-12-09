@@ -42,7 +42,7 @@ export async function transcribeAudioMessage(
 
     // Transcribe via API
     const transcription = await transcribeAudio(buffer, mimetype, filename);
-    logger.info({ transcription }, 'Audio transcribed');
+    logger.info({ transcriptionLength: transcription.length }, 'Audio transcribed');
 
     return transcription;
   } catch (error) {
@@ -92,7 +92,7 @@ async function transcribeAudio(
       throw new Error(errorMsg);
     } else {
       const text = await response.text();
-      logger.error({ status: response.status, body: text }, 'Unexpected transcription error');
+      logger.error({ status: response.status }, 'Unexpected transcription error');
       throw new Error(`Transcription failed with status ${response.status}`);
     }
   }

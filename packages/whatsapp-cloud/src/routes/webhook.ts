@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { config } from '../config.js';
 import { locale } from '../locale.js';
 import { logger } from '../logger.js';
-import { verifyWebhookSignature } from '../utils/webhook-signature.js';
+import { secretsMatch, verifyWebhookSignature } from '../utils/webhook-signature.js';
 import {
   extractMessages,
   getSenderPhone,
@@ -67,7 +67,8 @@ export async function registerWebhookRoutes(app: FastifyInstance) {
         'Webhook verification request'
       );
 
-      if (mode === 'subscribe' && token === config.meta.webhookVerifyToken) {
+      const tokenMatches = secretsMatch(token, config.meta.webhookVerifyToken);
+      if (mode === 'subscribe' && tokenMatches) {
         logger.info('Webhook verification successful');
         return reply
           .code(200)
@@ -75,10 +76,7 @@ export async function registerWebhookRoutes(app: FastifyInstance) {
           .send(challenge || '');
       }
 
-      logger.warn(
-        { mode, tokenMatch: token === config.meta.webhookVerifyToken },
-        'Webhook verification failed'
-      );
+      logger.warn({ mode, tokenMatch: tokenMatches }, 'Webhook verification failed');
       return reply.code(403).send({ error: 'Verification failed' });
     }
   );
@@ -104,27 +102,30 @@ export async function registerWebhookRoutes(app: FastifyInstance) {
       },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
-      // Verify webhook signature if app secret is configured
-      if (config.meta.appSecret) {
-        const signature = request.headers['x-hub-signature-256'] as string | undefined;
+      // Always verify the signature; with no app secret nothing can be verified,
+      // so everything is refused.
+      if (!config.meta.appSecret) {
+        logger.error('META_APP_SECRET is not set: refusing webhook');
+        return reply.code(500).send({ error: 'Internal error' });
+      }
+      const signature = request.headers['x-hub-signature-256'] as string | undefined;
 
-        if (!signature) {
-          logger.warn('Missing X-Hub-Signature-256 header');
-          return reply.code(401).send({ error: 'Missing signature' });
-        }
+      if (!signature) {
+        logger.warn('Missing X-Hub-Signature-256 header');
+        return reply.code(401).send({ error: 'Missing signature' });
+      }
 
-        // Use the raw bytes captured by the custom JSON content type parser in main.ts
-        const rawBody = (request as unknown as { rawBody: Buffer }).rawBody;
-        if (!rawBody) {
-          logger.warn('Missing raw body for signature verification');
-          return reply.code(500).send({ error: 'Internal error' });
-        }
-        const isValid = verifyWebhookSignature(rawBody, signature, config.meta.appSecret);
+      // Use the raw bytes captured by the custom JSON content type parser in main.ts
+      const rawBody = (request as unknown as { rawBody: Buffer }).rawBody;
+      if (!rawBody) {
+        logger.warn('Missing raw body for signature verification');
+        return reply.code(500).send({ error: 'Internal error' });
+      }
+      const isValid = verifyWebhookSignature(rawBody, signature, config.meta.appSecret);
 
-        if (!isValid) {
-          logger.warn('Invalid webhook signature');
-          return reply.code(401).send({ error: 'Invalid signature' });
-        }
+      if (!isValid) {
+        logger.warn('Invalid webhook signature');
+        return reply.code(401).send({ error: 'Invalid signature' });
       }
 
       // Validate top-level webhook structure before processing

@@ -57,6 +57,12 @@ interface MessageOptions {
   images?: ImagePayload[];
   document?: DocumentPayload;
   isGroupAdmin?: boolean;
+  /**
+   * Called when the AI API reports that the message carried a credential the
+   * API scrubbed. The API only knows after reading its state, so the client
+   * cannot decide this on its own.
+   */
+  onContainsCredentials?: () => Promise<unknown>;
   /** Called with the reply images when the job completes with any. */
   onMedia?: (jobId: string, media: JobMedia[]) => void;
 }
@@ -80,6 +86,8 @@ interface EnqueueResponse {
   response?: string;
   // Duplicate (a platform redelivery of a message already received): send nothing
   duplicate?: boolean;
+  /** The AI API removed a credential from this message. */
+  contained_credentials?: boolean;
 }
 
 interface UserPreferences {
@@ -199,6 +207,13 @@ export async function sendMessageToAI(
   if (enqueueResult.duplicate) {
     logger.info({ jid, messageId }, 'Duplicate message ignored');
     return null;
+  }
+
+  if (enqueueResult.contained_credentials && options.onContainsCredentials) {
+    // Best effort: this only takes the secret off screen.
+    await options.onContainsCredentials().catch((error: unknown) => {
+      logger.warn({ error }, 'Could not delete a message carrying credentials');
+    });
   }
 
   if (enqueueResult.is_command) {
@@ -398,7 +413,7 @@ export async function transcribeAudio(
         throw new Error(errorData.detail || 'Transcription failed');
       }
       const text = await response.text();
-      logger.error({ status: response.status, body: text }, 'Unexpected transcription error');
+      logger.error({ status: response.status }, 'Unexpected transcription error');
       throw new Error(`Transcription failed with status ${response.status}`);
     }
 

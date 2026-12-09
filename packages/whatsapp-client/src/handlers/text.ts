@@ -10,6 +10,8 @@ import {
 } from '../api-client.js';
 import { sendReplyMedia } from '../utils/reply-media.js';
 import { config } from '../config.js';
+import { locale } from '../locale.js';
+import { Sentry } from '../instrument.js';
 import { stripDeviceSuffix, isGroupChat, resolveParticipantJid } from '../utils/jid.js';
 import { getPushName, getSenderName } from '../utils/message.js';
 import { getGroupSubject } from '../services/group-cache.js';
@@ -76,7 +78,7 @@ export async function handleTextMessage(
 
   // Save-only mode: persist message to history without generating a response
   if (saveOnly) {
-    logger.debug({ whatsappJid, text: text.slice(0, 50) }, 'Saving group message to history');
+    logger.debug({ whatsappJid, textLength: text.length }, 'Saving group message to history');
     try {
       await sendMessageToAI(whatsappJid, text, {
         conversationType,
@@ -95,7 +97,13 @@ export async function handleTextMessage(
   }
 
   logger.info(
-    { from: whatsappJid, text, conversationType, hasImage: !!image, hasDocument: !!document },
+    {
+      from: whatsappJid,
+      textLength: text.length,
+      conversationType,
+      hasImage: !!image,
+      hasDocument: !!document,
+    },
     'Received message'
   );
 
@@ -188,9 +196,19 @@ export async function handleTextMessage(
       partial ? 'Partially sent AI response' : 'Sent AI response'
     );
 
+    // A truncated answer reads as a complete one — tell the user it stopped.
+    if (partial) {
+      try {
+        await sendFailureReaction(msg);
+        await sendSerialized(whatsappJid, { text: locale.partialDelivery });
+      } catch (noticeError) {
+        logger.warn({ error: noticeError, whatsappJid }, 'Failed to send partial-delivery notice');
+      }
+    }
+
     // --- Text delivered; a TTS failure must not skip the images or send ❌ ---
     try {
-      if (response) {
+      if (response && !partial) {
         const prefs = await getUserPreferences(whatsappJid);
         if (prefs?.tts_enabled) {
           logger.info({ whatsappJid }, 'TTS enabled, generating voice message');
@@ -236,6 +254,7 @@ export async function handleTextMessage(
       return;
     }
     logger.error({ error, whatsappJid }, 'Error processing message');
+    Sentry.captureException(error);
     // Link down: a ❌ and an error reply would only wait out another ready
     // window each and fail too.
     if (error instanceof WhatsAppNotReadyError) return;

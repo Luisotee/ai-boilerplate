@@ -1,6 +1,18 @@
 import crypto from 'node:crypto';
 
 /**
+ * Constant-time comparison of a presented secret against the expected one. An
+ * empty expected value never matches (an unset token must not let an empty one
+ * through).
+ */
+export function secretsMatch(presented: string | undefined, expected: string): boolean {
+  if (!presented || !expected) return false;
+  const a = crypto.createHash('sha256').update(presented).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
  * Verify a Meta webhook signature using HMAC-SHA256.
  *
  * Meta signs webhook payloads with the app secret and sends the signature
