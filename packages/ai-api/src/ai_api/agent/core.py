@@ -63,6 +63,21 @@ class AgentDeps:
     #: Every saved user message this run answers (several for a merged burst),
     #: oldest first; `group_action_gate` reads the admin's confirmation here.
     answered_message_ids: list[str] = field(default_factory=list)
+    #: Raw text of the user message(s) this run answers: the whole merged burst,
+    #: with no sender prefix. Set by the stream processor and the sync `/chat`
+    #: route; empty on scheduled runs, so a plugin cannot attribute a claim to
+    #: text it did not receive.
+    user_text: str = ""
+    #: ``(tool name, real returned text)`` for every tool call answered in this
+    #: run, filled by ``get_ai_response`` before tool_trace drops or replaces
+    #: write results. A plugin checks the reply against the real tool output
+    #: rather than trusting a model that may invent a result.
+    tool_returns: list[tuple[str, str]] = field(default_factory=list)
+    #: True only when this run's ``reply_media`` is actually delivered: a stream
+    #: job from a chat client (``streams/processor.py``). The sync `/chat` route,
+    #: the app surfaces and scheduled runs never send it, so a tool that makes an
+    #: image must not claim it was sent there.
+    sends_reply_media: bool = False
     #: Plain lines the processor appends to this run's reply, written by code so
     #: the model can't reword them (the confirmation prompt of `group_action_gate`).
     notices: list[str] = field(default_factory=list)

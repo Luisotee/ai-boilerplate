@@ -109,6 +109,7 @@ async def generate_text(
             http_client=http_client,
             is_group_admin=None,  # no sender: group-changing tools fail closed
             scheduled_run=True,
+            scheduled_send_run=True,
         )
         job_ext: dict[str, str] = {}
         if run_id is not None:

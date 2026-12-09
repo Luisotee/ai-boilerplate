@@ -939,6 +939,7 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
                 whatsapp_client=whatsapp_client,
                 current_message_id=chat_request.whatsapp_message_id,
                 client_id=chat_request.client_id,
+                user_text=chat_request.message,
             )
             await run_deps_extenders(turn.job_ext, agent_deps)
 

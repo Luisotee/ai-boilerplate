@@ -114,6 +114,12 @@ async def process_chat_job_direct(
     if image_sources is None:
         image_sources = [(job_id, image_mimetype, image_count)] if has_image else []
 
+    # The raw user text this run answers (a merged burst arrives already joined,
+    # with no sender prefix). Kept before a document hand-off replaces `message`
+    # with its acknowledgement prompt, so a plugin can match the reply to what
+    # the user actually wrote.
+    raw_user_text = message
+
     # Get Redis client with automatic cleanup
     async with get_redis_client() as redis:
         db = SessionLocal()
@@ -257,6 +263,8 @@ async def process_chat_job_direct(
                 job_id=job_id,
                 user_message_id=user_message_id,
                 answered_message_ids=[str(i) for i in answered_ids],
+                user_text=raw_user_text,
+                sends_reply_media=chat_surface,
             )
 
             # Plugin deps extenders see the job's x_* fields before the run.
