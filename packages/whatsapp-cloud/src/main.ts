@@ -1,7 +1,7 @@
 import './instrument.js';
 import { Sentry } from './instrument.js';
 import { config } from './config.js';
-import { hasValidApiKey } from './utils/api-key.js';
+import { hasValidApiKey, hasValidMetricsKey } from './utils/api-key.js';
 import Fastify from 'fastify';
 import FastifySwagger from '@fastify/swagger';
 import FastifySwaggerUI from '@fastify/swagger-ui';
@@ -19,6 +19,7 @@ import { fetchWithTimeout } from './utils/fetch.js';
 import { setCloudApiReady } from './services/cloud-state.js';
 import { parseDisplayPhoneNumber, setDisplayPhoneNumber } from './services/graph-api.js';
 import { registerHealthRoutes } from './routes/health.js';
+import { registerMetricsRoutes } from './routes/metrics.js';
 import { registerConnectionRoutes } from './routes/connection.js';
 import { registerWebhookRoutes } from './routes/webhook.js';
 import { registerMessagingRoutes } from './routes/messaging.js';
@@ -135,7 +136,13 @@ async function start() {
       }),
     },
     ajv: {
-      plugins: [ajvFilePlugin],
+      // Wrapped: fastify's Ajv typing wants a plugin that returns the Ajv instance.
+      plugins: [
+        (ajv: Parameters<typeof ajvFilePlugin>[0]) => {
+          ajvFilePlugin(ajv);
+          return ajv;
+        },
+      ],
     },
   }).withTypeProvider<ZodTypeProvider>();
 
@@ -173,10 +180,19 @@ async function start() {
   // API Key authentication hook
   // Excludes /health, /docs*, and /webhook (Meta needs unauthenticated access)
   app.addHook('onRequest', async (request, reply) => {
+    const path = request.url.split('?')[0];
     if (
-      request.url.startsWith('/health') ||
-      (config.docsEnabled && request.url.startsWith('/docs')) ||
-      request.url.startsWith('/webhook')
+      path.startsWith('/health') ||
+      (config.docsEnabled && path.startsWith('/docs')) ||
+      path === '/webhook'
+    ) {
+      return;
+    }
+    // /metrics takes the API key as X-API-Key or a bearer token for a scraper.
+    if (
+      config.metricsEnabled &&
+      path === '/metrics' &&
+      hasValidMetricsKey(request.headers, config.whatsappApiKey)
     ) {
       return;
     }
@@ -196,8 +212,11 @@ async function start() {
     // requests get a 401 without ever being counted — the limiter does NOT
     // throttle API-key guessing.
     allowList: (req) =>
-      req.url.startsWith('/health') ||
-      req.url.startsWith('/webhook') ||
+      req.url.split('?')[0].startsWith('/health') ||
+      req.url.split('?')[0] === '/webhook' ||
+      (config.metricsEnabled &&
+        req.url.split('?')[0] === '/metrics' &&
+        hasValidMetricsKey(req.headers, config.whatsappApiKey)) ||
       hasValidApiKey(req.headers['x-api-key'], config.whatsappApiKey),
   });
 
@@ -273,6 +292,7 @@ async function start() {
   await registerMessagingRoutes(app);
   await registerMediaRoutes(app);
   await registerOperationsRoutes(app);
+  if (config.metricsEnabled) await registerMetricsRoutes(app);
 
   // Sentry Fastify error handler — must be registered after all routes
   if (process.env.SENTRY_DSN_NODE) {

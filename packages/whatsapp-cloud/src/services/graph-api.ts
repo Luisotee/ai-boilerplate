@@ -382,6 +382,37 @@ export async function uploadMedia(
   return data.id;
 }
 
+const MEDIA_HOST_SUFFIXES = ['.facebook.com', '.fbsbx.com', '.fbcdn.net', '.whatsapp.net'];
+/** Largest media file read into memory (the multipart upload cap is the same). */
+const MAX_MEDIA_DOWNLOAD_BYTES = 50 * 1024 * 1024;
+
+/**
+ * Whether `url` is an https URL on Meta's own hosts (or the configured Graph host).
+ *
+ * The media URL comes out of a JSON answer and is fetched with the access token in
+ * the `Authorization` header, so it must never point at a host outside Meta.
+ */
+export function isAllowedMediaUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  const host = parsed.hostname.toLowerCase();
+  let graphHost = '';
+  try {
+    graphHost = new URL(graphApiBaseUrl).hostname.toLowerCase();
+  } catch {
+    // an unparsable base URL allows nothing extra
+  }
+  return (
+    host === graphHost ||
+    MEDIA_HOST_SUFFIXES.some((suffix) => host === suffix.slice(1) || host.endsWith(suffix))
+  );
+}
+
 /**
  * Download a media file from the Graph API.
  *
@@ -394,6 +425,11 @@ export async function uploadMedia(
 export async function downloadMedia(
   mediaId: string
 ): Promise<{ buffer: Buffer; mimetype: string }> {
+  if (!/^\d{1,40}$/.test(mediaId)) {
+    logger.error('Graph API media id refused: not 1-40 digits');
+    throw new Error('Invalid media id');
+  }
+
   // Step 1: Get the media URL
   const metadataUrl = `${graphApiBaseUrl}/${graphApiVersion}/${mediaId}`;
 
@@ -422,7 +458,11 @@ export async function downloadMedia(
   const metadata = (await metadataResponse.json()) as MediaUrlResponse;
 
   // Step 2: Download the actual file
-  logger.debug({ mediaId, url: metadata.url }, 'Downloading media binary');
+  if (typeof metadata.url !== 'string' || !isAllowedMediaUrl(metadata.url)) {
+    logger.error({ mediaId }, 'Graph API media URL refused: not an https URL on a Meta host');
+    throw new Error('Graph API returned a media URL outside Meta hosts');
+  }
+  logger.debug({ mediaId }, 'Downloading media binary');
 
   const fileResponse = await fetchWithTimeout(
     metadata.url,
@@ -444,8 +484,28 @@ export async function downloadMedia(
     throw new Error(`Graph API media download error ${fileResponse.status}: ${errorBody}`);
   }
 
-  const arrayBuffer = await fileResponse.arrayBuffer();
-  const buffer = Buffer.from(arrayBuffer);
+  const announced = Number(fileResponse.headers.get('content-length'));
+  if (Number.isFinite(announced) && announced > MAX_MEDIA_DOWNLOAD_BYTES) {
+    throw new Error(`Media file too large (${announced} bytes)`);
+  }
+  // Read as a stream and stop past the cap: a chunked response carries no
+  // Content-Length, and arrayBuffer() would buffer all of it first.
+  const chunks: Buffer[] = [];
+  let total = 0;
+  if (fileResponse.body) {
+    const reader = fileResponse.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_MEDIA_DOWNLOAD_BYTES) {
+        await reader.cancel();
+        throw new Error(`Media file too large (over ${MAX_MEDIA_DOWNLOAD_BYTES} bytes)`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  }
+  const buffer = Buffer.concat(chunks, total);
   const mimetype =
     metadata.mime_type || fileResponse.headers.get('content-type') || 'application/octet-stream';
 

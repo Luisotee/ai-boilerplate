@@ -10,6 +10,9 @@ import {
 } from '../api-client.js';
 import { sendReplyMedia } from '../utils/reply-media.js';
 import { config } from '../config.js';
+import { Sentry } from '../instrument.js';
+import { messagesSent } from '../metrics.js';
+import { locale } from '../locale.js';
 import { logger } from '../logger.js';
 import { sleep, splitResponseIntoBursts, stripSplitDelimiters } from '../utils/message-split.js';
 import { chatIdToJid, chatTypeToConversationType } from '../utils/telegram-id.js';
@@ -37,6 +40,8 @@ interface HandleOptions {
   /** Album photos, sent in one request (utils/album-buffer.ts). */
   images?: ImageData[];
   document?: DocumentData;
+  /** A shared location pin, sent separately from the history marker text. */
+  location?: { latitude: number; longitude: number };
 }
 
 /**
@@ -96,7 +101,7 @@ export async function handleTextMessage(
     conversationType === 'group' ? (ctx.chat as { title?: string })?.title || undefined : undefined;
 
   if (options.saveOnly) {
-    logger.debug({ jid, text: text.slice(0, 50) }, 'Saving group message to history');
+    logger.debug({ jid, textLength: text.length }, 'Saving group message to history');
     try {
       await sendMessageToAI(jid, text, {
         conversationType,
@@ -119,7 +124,7 @@ export async function handleTextMessage(
   logger.info(
     {
       from: jid,
-      text,
+      textLength: text.length,
       conversationType,
       hasImage: !!options.image || !!options.images?.length,
       hasDocument: !!options.document,
@@ -142,6 +147,9 @@ export async function handleTextMessage(
       image: options.image,
       images: options.images,
       document: options.document,
+      location: options.location,
+      // A bot may delete INCOMING messages only in private chats.
+      onContainsCredentials: conversationType === 'private' ? () => ctx.deleteMessage() : undefined,
     });
 
     if (response === null) return; // Silently blocked by API whitelist
@@ -169,6 +177,7 @@ export async function handleTextMessage(
           reply_parameters:
             i === 0 ? { message_id: messageId, allow_sending_without_reply: true } : undefined,
         });
+        messagesSent.inc({ type: 'text' });
         sentCount++;
       }
     } catch (burstErr) {
@@ -177,6 +186,7 @@ export async function handleTextMessage(
         { error: burstErr, jid, sentCount, totalChunks: chunks.length },
         'Burst send failed mid-stream; partial response delivered'
       );
+      Sentry.captureException(burstErr);
     }
 
     const partial = sentCount < chunks.length;
@@ -185,16 +195,34 @@ export async function handleTextMessage(
       partial ? 'Partially sent AI response' : 'Sent AI response'
     );
 
+    // A truncated answer reads as a complete one — tell the user it stopped.
+    if (partial) {
+      // Separate trys: a chat that rejects the ❌ reaction must still get the
+      // notice, so a truncated answer never silently reads as a complete one.
+      try {
+        await telegramApi.sendReaction(chatId, messageId, '❌');
+      } catch (reactionError) {
+        logger.warn({ error: reactionError, jid }, 'Failed to send failure reaction');
+      }
+      try {
+        await ctx.reply(locale.partialDelivery);
+      } catch (noticeError) {
+        logger.warn({ error: noticeError, jid }, 'Failed to send partial-delivery notice');
+      }
+    }
+
     // --- Text delivered; failures below must NOT trigger the failure reaction ---
 
     try {
       // No voice note for an images-only reply (there is no text to read).
-      const prefs = replyMedia && !response.trim() ? null : await getUserPreferences(jid);
+      const prefs =
+        partial || (replyMedia && !response.trim()) ? null : await getUserPreferences(jid);
       if (prefs?.tts_enabled) {
         logger.info({ jid }, 'TTS enabled, generating voice message');
         const audioBuffer = await textToSpeech(stripSplitDelimiters(response), jid);
         if (audioBuffer) {
           await ctx.replyWithVoice(new InputFile(audioBuffer, 'reply.ogg'));
+          messagesSent.inc({ type: 'audio' });
           logger.info({ jid }, 'Voice message sent');
         } else {
           logger.warn({ jid }, 'TTS failed, text-only sent');
@@ -218,6 +246,7 @@ export async function handleTextMessage(
             item.caption || undefined,
             quote
           );
+          messagesSent.inc({ type: 'image' });
           quote = undefined;
         },
         text: async (fallback) => {
@@ -238,13 +267,14 @@ export async function handleTextMessage(
       return;
     }
     logger.error({ error, jid, messageId }, 'Error handling text message');
+    Sentry.captureException(error);
     try {
       await telegramApi.sendReaction(chatId, messageId, '❌');
     } catch (reactionError) {
       logger.warn({ error: reactionError, jid }, 'Failed to send failure reaction');
     }
     try {
-      await ctx.reply('Sorry, I encountered an error processing your message. Please try again.');
+      await ctx.reply(locale.errorReply);
     } catch (replyError) {
       logger.warn({ error: replyError, jid }, 'Failed to send error reply');
     }

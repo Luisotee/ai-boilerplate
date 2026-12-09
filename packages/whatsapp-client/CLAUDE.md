@@ -39,3 +39,5 @@ Multipart routes can't use Zod validation directly. Follow the pattern in `route
 3. Extract fields from `request.body` — **multipart form fields are `{ value: string }` objects**, not raw strings
 4. Validate files with `validateMediaFile()` from `utils/file-validation.ts`
 5. Send via `sendSerialized()` from `services/baileys.ts` (never `getBaileysSocket().sendMessage`), and start the catch with `replyIfNotConnected(err, reply)` (`utils/not-connected.ts`), which maps `WhatsAppNotReadyError` to 503
+
+- **Message handling extras**: `handlers/location.ts` forwards location pins as text (`locale.locationLabel` plus the label) with coordinates; `groups.upsert` primes or invalidates the group cache; group image/document admin checks use the sender's admin status; a multi-chunk reply that partly failed ends with ❌ and `locale.partialDelivery` and skips TTS; `SELF_ADDRESSING_COMMANDS` lists commands that address the bot without an @mention. Message and transcription lengths are logged, never their text, and Sentry drops request bodies. `/metrics` (Prometheus) is served only with `METRICS_ENABLED=true` and takes the client API key as `X-API-Key`/`Bearer`.

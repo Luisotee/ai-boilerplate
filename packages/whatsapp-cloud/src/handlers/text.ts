@@ -9,6 +9,9 @@ import {
 } from '../api-client.js';
 import { sendReplyMedia } from '../utils/reply-media.js';
 import { config } from '../config.js';
+import { locale } from '../locale.js';
+import { messagesSent } from '../metrics.js';
+import { Sentry } from '../instrument.js';
 import { phoneToJid, isGroupChat, phoneFromJid } from '../utils/jid.js';
 import { logger } from '../logger.js';
 import { splitResponseIntoBursts, stripSplitDelimiters, sleep } from '../utils/message-split.js';
@@ -31,6 +34,8 @@ interface HandleOptions {
   messageId?: string;
   isGroupAdmin?: boolean;
   saveOnly?: boolean;
+  /** A shared location pin, sent separately from the history marker text. */
+  location?: { latitude: number; longitude: number };
 }
 
 /**
@@ -62,7 +67,7 @@ export async function handleTextMessage(
 
   // Save-only mode: persist message to history without generating a response
   if (saveOnly) {
-    logger.debug({ whatsappJid, text: text.slice(0, 50) }, 'Saving group message to history');
+    logger.debug({ whatsappJid, textLength: text.length }, 'Saving group message to history');
     try {
       await sendMessageToAI(whatsappJid, text, {
         conversationType,
@@ -79,7 +84,13 @@ export async function handleTextMessage(
   }
 
   logger.info(
-    { from: whatsappJid, text, conversationType, hasImage: !!image, hasDocument: !!document },
+    {
+      from: whatsappJid,
+      textLength: text.length,
+      conversationType,
+      hasImage: !!image,
+      hasDocument: !!document,
+    },
     'Received message'
   );
 
@@ -97,6 +108,7 @@ export async function handleTextMessage(
       messageId,
       isGroupAdmin: options?.isGroupAdmin,
       phone: phone ?? undefined,
+      location: options?.location,
       image,
       document,
     });
@@ -125,6 +137,7 @@ export async function handleTextMessage(
           await sleep(delay);
         }
         await graphApi.sendText(to, chunks[i]);
+        messagesSent.inc({ type: 'text' });
         sentCount++;
       }
     } catch (burstErr) {
@@ -134,6 +147,7 @@ export async function handleTextMessage(
         { error: burstErr, whatsappJid, sentCount, totalChunks: chunks.length },
         'Burst send failed mid-stream; partial response delivered'
       );
+      Sentry.captureException(burstErr);
     }
     const partial = sentCount < chunks.length;
     logger[partial ? 'warn' : 'info'](
@@ -141,17 +155,34 @@ export async function handleTextMessage(
       partial ? 'Partially sent AI response' : 'Sent AI response'
     );
 
+    // A truncated answer reads as a complete one — tell the user it stopped.
+    if (partial) {
+      // Separate trys: a chat that rejects the ❌ reaction must still get the
+      // notice, so a truncated answer never silently reads as a complete one.
+      try {
+        await graphApi.sendReaction(to, messageId, '❌');
+      } catch (reactionError) {
+        logger.warn({ error: reactionError, to }, 'Failed to send failure reaction');
+      }
+      try {
+        await graphApi.sendText(to, locale.partialDelivery);
+      } catch (noticeError) {
+        logger.warn({ error: noticeError, to }, 'Failed to send partial-delivery notice');
+      }
+    }
+
     // --- Response delivered; failures below should NOT trigger error reaction ---
 
     // Check if TTS is enabled and send voice message
     try {
       // No voice note for an images-only reply (there is no text to read).
-      const prefs = response.trim() ? await getUserPreferences(whatsappJid) : null;
+      const prefs = !partial && response.trim() ? await getUserPreferences(whatsappJid) : null;
       if (prefs?.tts_enabled) {
         logger.info({ whatsappJid }, 'TTS enabled, generating voice message');
         const audioBuffer = await textToSpeech(stripSplitDelimiters(response), whatsappJid);
         if (audioBuffer) {
           await graphApi.sendAudio(to, audioBuffer, 'audio/ogg; codecs=opus');
+          messagesSent.inc({ type: 'audio' });
           logger.info({ whatsappJid }, 'Voice message sent');
         } else {
           logger.warn({ whatsappJid }, 'TTS failed, text-only sent');
@@ -165,8 +196,10 @@ export async function handleTextMessage(
     // fetch only later by webhook, so the text fallback could not run). Never throws.
     if (replyMedia) {
       await sendReplyMedia(replyMedia.jobId, replyMedia.media, {
-        image: (buffer, item) =>
-          graphApi.sendImage(to, buffer, item.mimetype, item.caption || undefined),
+        image: async (buffer, item) => {
+          await graphApi.sendImage(to, buffer, item.mimetype, item.caption || undefined);
+          messagesSent.inc({ type: 'image' });
+        },
         text: (fallback) => graphApi.sendText(to, fallback),
       });
     }
@@ -182,6 +215,7 @@ export async function handleTextMessage(
       return;
     }
     logger.error({ error, to, messageId }, 'Error handling text message');
+    Sentry.captureException(error);
     try {
       await graphApi.sendReaction(to, messageId, '\u274c');
     } catch (reactionError) {

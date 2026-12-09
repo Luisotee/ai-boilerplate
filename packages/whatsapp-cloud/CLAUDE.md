@@ -32,3 +32,5 @@ Loaded on demand when working in this folder. The root `CLAUDE.md` holds the arc
 4. Use `jidToPhone()` / `phoneToJid()` from `utils/jid.ts` when crossing API boundaries
 5. Download media via `graphApi.downloadMedia(mediaId)` instead of Baileys `downloadMediaMessage()`
 6. Add unit tests in `tests/unit/` and integration tests in `tests/integration/` following existing patterns
+
+- **Hardening and behavior**: the webhook verify token is compared in constant time and every POST signature is verified (a missing `META_APP_SECRET` is a 500); media ids must be numeric and downloads stream with a 50 MB cap from Meta hosts; location pins arrive as text with coordinates; a partly failed reply ends with ❌ and `locale.partialDelivery`; logs carry lengths, never message text, and Sentry drops request bodies. `/metrics` (Prometheus) is served only with `METRICS_ENABLED=true` and takes the client API key as `X-API-Key`/`Bearer`.

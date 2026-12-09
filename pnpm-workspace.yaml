@@ -1,2 +1,10 @@
 packages:
   - 'packages/*'
+
+# Transitive packages Baileys pins to versions with published advisories (ws memory
+# exhaustion, music-metadata parser crashes). Same major, so the pin is only
+# lifted to a patched release; drop an entry once Baileys catches up.
+overrides:
+  ws: '>=8.23.0 <9'
+  music-metadata: '>=11.16.0 <12'
+  fast-copy: '>=3.1.0 <4'

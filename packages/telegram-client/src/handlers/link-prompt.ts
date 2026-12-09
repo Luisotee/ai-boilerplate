@@ -2,6 +2,7 @@ import { Keyboard } from 'grammy';
 import type { TelegramContext } from '../bot.js';
 import { linkPhone } from '../api-client.js';
 import { logger } from '../logger.js';
+import { locale } from '../locale.js';
 import { chatIdToJid } from '../utils/telegram-id.js';
 
 /**
@@ -13,21 +14,13 @@ import { chatIdToJid } from '../utils/telegram-id.js';
  */
 export async function offerPhoneLink(ctx: TelegramContext): Promise<void> {
   if (ctx.chat?.type !== 'private') {
-    await ctx.reply('Account linking only works in a private chat. Message me directly to link.');
+    await ctx.reply(locale.linkPrivateOnly);
     return;
   }
 
-  const keyboard = new Keyboard().requestContact('📱 Share my phone number').resized().oneTime();
+  const keyboard = new Keyboard().requestContact(locale.linkShareButton).resized().oneTime();
 
-  await ctx.reply(
-    'To share memory with your WhatsApp conversation, share your phone number ' +
-      'with the button below. It must be the same number you use on WhatsApp.\n\n' +
-      "If you'd rather not share it, send `/link` on WhatsApp to get a code and " +
-      'enter it here with `/link <code>`.\n\n' +
-      'Note: your conversation history here on Telegram will be discarded when the ' +
-      'accounts are linked.',
-    { reply_markup: keyboard }
-  );
+  await ctx.reply(locale.linkInstructions, { reply_markup: keyboard });
 }
 
 /**
@@ -58,7 +51,7 @@ export async function handleSharedContact(ctx: TelegramContext): Promise<void> {
     senderUserId: ctx.from?.id,
   });
 
-  await ctx.reply(reply || "I couldn't link your accounts right now. Please try again later.", {
+  await ctx.reply(reply || locale.linkFailed, {
     // Take the keyboard away whether or not it worked, so the button doesn't
     // linger over the chat.
     reply_markup: { remove_keyboard: true },

@@ -1,1 +1,21 @@
+# Normalize line endings on commit. `ruff format` and `prettier` (both run by
+# the husky pre-commit hook) rewrite files to LF, so a CRLF file would otherwise
+# produce a whole-file diff and bury the real change. Text files are stored LF in
+# git and checked out per-platform.
 * text=auto eol=lf
+
+# Binary — never touch these.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.mp3 binary
+*.ogg binary
+*.wav binary
+*.mp4 binary

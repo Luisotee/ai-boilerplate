@@ -49,8 +49,8 @@ export async function extractAndTranscribeAudio(
         const errorMsg = errorData.detail || 'Transcription failed';
         throw new Error(errorMsg);
       } else {
-        const text = await response.text();
-        logger.error({ status: response.status, body: text }, 'Unexpected transcription error');
+        await response.text();
+        logger.error({ status: response.status }, 'Unexpected transcription error');
         throw new Error(`Transcription failed with status ${response.status}`);
       }
     }
@@ -58,7 +58,7 @@ export async function extractAndTranscribeAudio(
     const result = await response.json();
     const transcription = result.transcription || null;
 
-    logger.info({ transcription }, 'Audio transcribed');
+    logger.info({ transcriptionLength: transcription?.length ?? 0 }, 'Audio transcribed');
     return transcription;
   } catch (error) {
     logger.error({ error, mediaId }, 'Error transcribing audio');
