@@ -10,6 +10,7 @@ import { readdir, rm } from 'node:fs/promises';
 import { logger } from './logger.js';
 import { Sentry } from './instrument.js';
 import { config } from './config.js';
+import { locale } from './locale.js';
 import {
   setBaileysSocket,
   setConnectionStatus,
@@ -58,8 +59,8 @@ import { gateMessage, type Gate } from './utils/gating.js';
 import { carriesHandledContent, isBotMentioned, isReplyToBotMessage } from './utils/message.js';
 import { createMentionWindow } from './utils/mention-window.js';
 
-const DEFAULT_IMAGE_PROMPT = 'Please describe and analyze this image';
-const DEFAULT_DOCUMENT_PROMPT = 'I have uploaded a document for you to analyze';
+const DEFAULT_IMAGE_PROMPT = locale.defaultImagePrompt;
+const DEFAULT_DOCUMENT_PROMPT = locale.defaultDocumentPrompt;
 
 const AUTH_DIR = 'auth_info_baileys';
 
@@ -759,7 +760,7 @@ export async function initializeWhatsApp(): Promise<void> {
                 'Unsupported document type, only PDFs are supported'
               );
               await sendSerialized(msg.key.remoteJid!, {
-                text: 'Sorry, I can only process PDF documents at the moment.',
+                text: locale.pdfOnly,
               });
               continue;
             }

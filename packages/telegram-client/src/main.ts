@@ -20,6 +20,7 @@ import { markBotDisconnected, markBotReady } from './services/bot-state.js';
 import { ALLOWED_UPDATES, startLongPolling, stopLongPolling } from './polling.js';
 import type { RunnerHandle } from '@grammyjs/runner';
 import { registerUpdateHandlers } from './updates.js';
+import { buildCommandMenu } from './utils/command-menu.js';
 import { registerHealthRoutes } from './routes/health.js';
 import { registerStatusRoutes } from './routes/status.js';
 import { registerWebhookRoutes } from './routes/webhook.js';
@@ -152,6 +153,14 @@ async function start() {
   await bot.init();
   markBotReady(bot.botInfo.username);
   app.log.info({ botUsername: bot.botInfo.username, botId: bot.botInfo.id }, 'Bot initialized');
+
+  // Suggested command menu. Best-effort: a Telegram error here must not stop
+  // the bot from serving messages.
+  try {
+    await bot.api.setMyCommands(buildCommandMenu());
+  } catch (error) {
+    logger.warn({ error }, 'Failed to set Telegram command menu');
+  }
 
   await registerHealthRoutes(app);
   await registerStatusRoutes(app);

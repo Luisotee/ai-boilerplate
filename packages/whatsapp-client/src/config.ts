@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { parseGroupGating } from './utils/gating.js';
+import { locale } from './locale.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(__dirname, '..');
@@ -99,10 +100,8 @@ export const config = {
   },
   // Baileys sends: per-attempt timeout (a send on a dead socket can hang forever)
   sendTimeoutMs: parseNonNegativeInt('SEND_TIMEOUT_MS', 60000),
-  // Reply sent when processing a message fails (forks set their own language)
-  errorReplyText:
-    process.env.ERROR_REPLY_TEXT ||
-    'Sorry, I encountered an error processing your message. Please try again.',
+  // Reply sent when processing a message fails (locale, or ERROR_REPLY_TEXT)
+  errorReplyText: locale.errorReply,
   messageSplit: {
     enabled: process.env.MESSAGE_SPLIT_ENABLED !== 'false',
     baseDelayMs: parseNonNegativeInt('MESSAGE_SPLIT_BASE_DELAY_MS', 600),

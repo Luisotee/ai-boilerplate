@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { config } from '../config.js';
+import { locale } from '../locale.js';
 import { logger } from '../logger.js';
 import { verifyWebhookSignature } from '../utils/webhook-signature.js';
 import {
@@ -221,10 +222,7 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
               const text = caption || 'Image received';
               await handleTextMessage(senderPhone, messageId, text, senderName, imageData);
             } else {
-              await sendText(
-                senderPhone,
-                'Sorry, I could not process that image. Please try sending it again.'
-              );
+              await sendText(senderPhone, locale.imageProcessFailed);
             }
           }
           break;
@@ -267,10 +265,7 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
               );
             } else {
               // Non-PDF or download failure — send user-facing error
-              await sendText(
-                senderPhone,
-                'Sorry, I can only process PDF documents. Please send a PDF file.'
-              );
+              await sendText(senderPhone, locale.pdfOnly);
             }
           }
           break;

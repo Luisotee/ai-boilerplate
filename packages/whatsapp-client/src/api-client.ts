@@ -1,4 +1,5 @@
 import { config } from './config.js';
+import { locale } from './locale.js';
 import { logger } from './logger.js';
 import { fetchWithTimeout } from './utils/fetch.js';
 
@@ -21,8 +22,7 @@ export class PollTimeoutError extends Error {
 }
 
 /** Sent when the reply outlives the polling window (it arrives later by push). */
-export const LATE_REPLY_NOTICE =
-  "This is taking longer than usual. I'll send the answer here as soon as it's ready.";
+export const LATE_REPLY_NOTICE = locale.lateReplyNotice;
 
 interface ImagePayload {
   data: string; // base64 encoded

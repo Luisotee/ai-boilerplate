@@ -10,6 +10,7 @@ import {
 } from '../api-client.js';
 import { sendReplyMedia } from '../utils/reply-media.js';
 import { config } from '../config.js';
+import { locale } from '../locale.js';
 import { logger } from '../logger.js';
 import { sleep, splitResponseIntoBursts, stripSplitDelimiters } from '../utils/message-split.js';
 import { chatIdToJid, chatTypeToConversationType } from '../utils/telegram-id.js';
@@ -244,7 +245,7 @@ export async function handleTextMessage(
       logger.warn({ error: reactionError, jid }, 'Failed to send failure reaction');
     }
     try {
-      await ctx.reply('Sorry, I encountered an error processing your message. Please try again.');
+      await ctx.reply(locale.errorReply);
     } catch (replyError) {
       logger.warn({ error: replyError, jid }, 'Failed to send error reply');
     }

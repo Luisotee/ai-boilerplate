@@ -13,6 +13,7 @@ import { extractPhotoData, type PhotoExtraction } from './handlers/photo.js';
 import { collectAlbumItem } from './utils/album-buffer.js';
 import { extractDocumentData } from './handlers/document.js';
 import { chatPdfTooLargeText } from './utils/chat-pdf.js';
+import { locale } from './locale.js';
 import { handleSharedContact, offerPhoneLink } from './handlers/link-prompt.js';
 import { logger } from './logger.js';
 import * as telegramApi from './services/telegram-api.js';
@@ -90,8 +91,8 @@ async function handleAlbumPhoto(
   if (images.length === 0) {
     await ctx.reply(
       results.some((r) => r.kind === 'too-large')
-        ? "Sorry, that image is larger than Telegram's 20 MB bot download limit. Please send a smaller file."
-        : "Sorry, I couldn't download that image. Please try again."
+        ? locale.telegramImageTooLarge
+        : locale.imageDownloadFailed
     );
     return;
   }
@@ -225,15 +226,13 @@ export function registerUpdateHandlers(): void {
 
     switch (result.kind) {
       case 'too-large':
-        await ctx.reply(
-          "Sorry, that voice message is larger than Telegram's 20 MB bot download limit. Please send a shorter clip."
-        );
+        await ctx.reply(locale.telegramAudioTooLarge);
         break;
       case 'download-error':
-        await ctx.reply("Sorry, I couldn't download that voice message. Please try again.");
+        await ctx.reply(locale.audioDownloadFailed);
         break;
       case 'transcription-failed':
-        await ctx.reply("Sorry, I couldn't transcribe that voice message. Please try again.");
+        await ctx.reply(locale.transcriptionFailed);
         break;
     }
   });
@@ -277,12 +276,10 @@ export function registerUpdateHandlers(): void {
         });
         break;
       case 'too-large':
-        await ctx.reply(
-          "Sorry, that image is larger than Telegram's 20 MB bot download limit. Please send a smaller file."
-        );
+        await ctx.reply(locale.telegramImageTooLarge);
         break;
       case 'download-error':
-        await ctx.reply("Sorry, I couldn't download that image. Please try again.");
+        await ctx.reply(locale.imageDownloadFailed);
         break;
     }
   });
@@ -319,18 +316,16 @@ export function registerUpdateHandlers(): void {
         });
         break;
       case 'wrong-type':
-        await ctx.reply('Sorry, I can only process PDF documents. Please send a PDF file.');
+        await ctx.reply(locale.pdfOnly);
         break;
       case 'too-large':
-        await ctx.reply(
-          "Sorry, that PDF is larger than Telegram's 20 MB bot download limit. Please send a smaller file."
-        );
+        await ctx.reply(locale.telegramPdfTooLarge);
         break;
       case 'over-chat-limit':
         await ctx.reply(chatPdfTooLargeText());
         break;
       case 'download-error':
-        await ctx.reply("Sorry, I couldn't download that file. Please try again.");
+        await ctx.reply(locale.fileDownloadFailed);
         break;
     }
   });
