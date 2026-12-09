@@ -39,6 +39,8 @@ interface HandleOptions {
   /** Album photos, sent in one request (utils/album-buffer.ts). */
   images?: ImageData[];
   document?: DocumentData;
+  /** A shared location pin, sent separately from the history marker text. */
+  location?: { latitude: number; longitude: number };
 }
 
 /**
@@ -144,6 +146,7 @@ export async function handleTextMessage(
       image: options.image,
       images: options.images,
       document: options.document,
+      location: options.location,
       // A bot may delete INCOMING messages only in private chats.
       onContainsCredentials: conversationType === 'private' ? () => ctx.deleteMessage() : undefined,
     });

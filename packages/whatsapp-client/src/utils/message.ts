@@ -88,8 +88,25 @@ export function carriesHandledContent(message: proto.IMessage | null | undefined
     message.extendedTextMessage?.text ||
     message.audioMessage ||
     message.imageMessage ||
-    message.documentMessage
+    message.documentMessage ||
+    message.locationMessage ||
+    message.liveLocationMessage
   );
+}
+
+/**
+ * Whether a (normalized) group message opens with one of the bot's own
+ * commands, which address the bot by itself without an @mention.
+ */
+export function isSelfAddressingCommand(
+  message: proto.IMessage | null | undefined,
+  commands: readonly string[]
+): boolean {
+  if (commands.length === 0) return false;
+  const text = message?.conversation || message?.extendedTextMessage?.text;
+  if (!text) return false;
+  const token = text.trim().split(/\s+/)[0]?.replace(/^\/+/, '').toLowerCase();
+  return Boolean(token && commands.includes(token));
 }
 
 /**

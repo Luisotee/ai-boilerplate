@@ -44,6 +44,8 @@ interface HandleOptions {
   phone?: string;
   /** WhatsApp LID if the message arrived from a LID */
   whatsappLid?: string;
+  /** A shared location pin, sent separately from the history marker text. */
+  location?: { latitude: number; longitude: number };
 }
 
 /**
@@ -135,6 +137,7 @@ export async function handleTextMessage(
       isGroupAdmin,
       phone,
       whatsappLid,
+      location: options?.location,
       image: image
         ? {
             data: image.buffer.toString('base64'),

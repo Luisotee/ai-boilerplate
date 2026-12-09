@@ -39,6 +39,7 @@ import { groupHasWhitelistedMember } from './services/groups.js';
 import { getLiveWhitelist } from './services/live-whitelist.js';
 import { resolveSenderGroupAdmin } from './services/group-admin.js';
 import { handleTextMessage } from './handlers/text.js';
+import { extractLocation, locationMarker } from './handlers/location.js';
 import { transcribeAudioMessage } from './handlers/audio.js';
 import { extractImageData } from './handlers/image.js';
 import { extractDocumentData } from './handlers/document.js';
@@ -56,7 +57,12 @@ import {
 } from './utils/jid.js';
 import { isWhitelisted } from './utils/whitelist.js';
 import { gateMessage, type Gate } from './utils/gating.js';
-import { carriesHandledContent, isBotMentioned, isReplyToBotMessage } from './utils/message.js';
+import {
+  carriesHandledContent,
+  isBotMentioned,
+  isReplyToBotMessage,
+  isSelfAddressingCommand,
+} from './utils/message.js';
 import { createMentionWindow } from './utils/mention-window.js';
 
 const DEFAULT_IMAGE_PROMPT = locale.defaultImagePrompt;
@@ -589,6 +595,15 @@ export async function initializeWhatsApp(): Promise<void> {
     invalidateGroup(id);
   });
 
+  // A newly created group carries complete metadata: prime it, don't evict.
+  sock.ev.on('groups.upsert', (groups) => {
+    for (const group of groups) {
+      if (!group.id) continue;
+      if (myEpoch === socketEpoch) primeGroup(group);
+      else invalidateGroup(group.id);
+    }
+  });
+
   // Deleted-for-everyone and edited messages: keep saved history in step
   // (handlers/message-events.ts). Silent, never throws.
   sock.ev.on('messages.update', async (updates) => {
@@ -676,6 +691,7 @@ export async function initializeWhatsApp(): Promise<void> {
           addressed =
             mentioned ||
             isReplyToBotMessage(msg, botJid, botLid) ||
+            isSelfAddressingCommand(normalizedMessage, config.selfAddressingCommands) ||
             (windowed && mentionWindow.consume(windowKey, Date.now()));
           if (mentioned && windowed) mentionWindow.arm(windowKey, Date.now());
         }
@@ -715,6 +731,10 @@ export async function initializeWhatsApp(): Promise<void> {
 
             // Use caption if present, otherwise use default prompt
             const prompt = imageData.caption || DEFAULT_IMAGE_PROMPT;
+            // A caption can ask a group-changing agent tool for something too.
+            const isGroupAdmin = isGroup
+              ? await resolveSenderGroupAdmin(sock, whatsappJid, msg.key, prompt)
+              : undefined;
 
             await handleTextMessage(
               sock,
@@ -725,7 +745,7 @@ export async function initializeWhatsApp(): Promise<void> {
                 mimetype: imageData.mimetype,
               },
               undefined,
-              { phone, whatsappLid }
+              { isGroupAdmin, phone, whatsappLid }
             );
           }
           continue;
@@ -793,6 +813,10 @@ export async function initializeWhatsApp(): Promise<void> {
 
             // Use caption if present, otherwise use default prompt
             const prompt = documentData.caption || DEFAULT_DOCUMENT_PROMPT;
+            // A caption can ask a group-changing agent tool for something too.
+            const isGroupAdmin = isGroup
+              ? await resolveSenderGroupAdmin(sock, whatsappJid, msg.key, prompt)
+              : undefined;
 
             await handleTextMessage(
               sock,
@@ -804,8 +828,34 @@ export async function initializeWhatsApp(): Promise<void> {
                 mimetype: documentData.mimetype,
                 filename: documentData.filename,
               },
-              { phone, whatsappLid }
+              { isGroupAdmin, phone, whatsappLid }
             );
+          }
+          continue;
+        }
+
+        // Shared location (pin): the text marker goes to history, and the
+        // coordinates travel separately so the AI API can attach them without
+        // trusting the model to copy them.
+        const location = !text ? extractLocation(normalizedMessage) : null;
+        if (location) {
+          const marker = locationMarker(location);
+          if (saveOnly) {
+            await handleTextMessage(sock, msg, marker, undefined, undefined, {
+              saveOnly: true,
+              phone,
+              whatsappLid,
+            });
+          } else {
+            const isGroupAdmin = isGroup
+              ? await resolveSenderGroupAdmin(sock, whatsappJid, msg.key, marker)
+              : undefined;
+            await handleTextMessage(sock, msg, marker, undefined, undefined, {
+              isGroupAdmin,
+              phone,
+              whatsappLid,
+              location: { latitude: location.latitude, longitude: location.longitude },
+            });
           }
           continue;
         }

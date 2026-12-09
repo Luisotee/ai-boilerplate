@@ -57,6 +57,8 @@ interface MessageOptions {
   images?: ImagePayload[];
   document?: DocumentPayload;
   isGroupAdmin?: boolean;
+  /** A shared location pin (coordinates travel apart from the marker text). */
+  location?: { latitude: number; longitude: number };
   /**
    * Called when the AI API reports that the message carried a credential the
    * API scrubbed. The API only knows after reading its state, so the client
@@ -165,6 +167,10 @@ export async function sendMessageToAI(
 
   if (options.isGroupAdmin !== undefined) {
     requestBody.is_group_admin = options.isGroupAdmin;
+  }
+
+  if (options.location) {
+    requestBody.location = options.location;
   }
 
   if (image) {

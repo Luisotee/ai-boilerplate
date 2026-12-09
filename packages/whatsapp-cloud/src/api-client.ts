@@ -55,6 +55,8 @@ interface MessageOptions {
   isGroupAdmin?: boolean;
   phone?: string;
   whatsappLid?: string;
+  /** A shared location pin (coordinates travel apart from the marker text). */
+  location?: { latitude: number; longitude: number };
   /** Called with the reply images when the job completes with any. */
   onMedia?: (jobId: string, media: JobMedia[]) => void;
 }
@@ -158,6 +160,10 @@ export async function sendMessageToAI(
   // Add group admin status if available (for admin-only commands)
   if (isGroupAdmin !== undefined) {
     requestBody.is_group_admin = isGroupAdmin;
+  }
+
+  if (options.location) {
+    requestBody.location = options.location;
   }
 
   // Add image data if present

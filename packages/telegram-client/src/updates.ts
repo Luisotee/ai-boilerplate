@@ -128,6 +128,33 @@ export function registerUpdateHandlers(): void {
     await handleSharedContact(ctx);
   });
 
+  // ---------------- Location ----------------
+  // A shared pin. Live-location MOVES arrive as edited messages, which this
+  // filter does not see, so a live share answers once, like a static pin.
+  bot.on('message:location', async (ctx) => {
+    const { skip, isGroup, saveOnly } = await resolveGate(ctx);
+    if (skip) return;
+
+    const { latitude, longitude } = ctx.msg.location;
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      Math.abs(latitude) > 90 ||
+      Math.abs(longitude) > 180
+    ) {
+      return;
+    }
+    const coords = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+    const marker = `[${locale.locationLabel}: ${coords}]`;
+
+    await handleTextMessage(ctx, marker, {
+      senderJid: ctx.from ? chatIdToJid(ctx.from.id) : undefined,
+      saveOnly,
+      location: { latitude, longitude },
+      isGroupAdmin: isGroup && !saveOnly ? await isSenderGroupAdmin(ctx) : undefined,
+    });
+  });
+
   // ---------------- Text ----------------
   bot.on('message:text', async (ctx) => {
     const { skip, isGroup, saveOnly } = await resolveGate(ctx);

@@ -272,6 +272,39 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
           break;
         }
 
+        case 'location': {
+          // The marker goes to history; the coordinates travel separately so the
+          // AI API can attach them to a report without trusting the model.
+          const loc = message.location;
+          const latitude = Number(loc?.latitude);
+          const longitude = Number(loc?.longitude);
+          if (
+            loc &&
+            Number.isFinite(latitude) &&
+            Number.isFinite(longitude) &&
+            Math.abs(latitude) <= 90 &&
+            Math.abs(longitude) <= 180
+          ) {
+            const label = [loc.name, loc.address].filter(Boolean).join(' — ');
+            const coords = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+            const marker = label
+              ? `[${locale.locationLabel}: ${coords} — ${label}]`
+              : `[${locale.locationLabel}: ${coords}]`;
+            await handleTextMessage(
+              senderPhone,
+              messageId,
+              marker,
+              senderName,
+              undefined,
+              undefined,
+              {
+                location: { latitude, longitude },
+              }
+            );
+          }
+          break;
+        }
+
         case 'reaction': {
           logger.debug(
             { messageId, emoji: message.reaction?.emoji, senderPhone },

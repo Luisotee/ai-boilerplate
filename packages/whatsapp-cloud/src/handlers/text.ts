@@ -33,6 +33,8 @@ interface HandleOptions {
   messageId?: string;
   isGroupAdmin?: boolean;
   saveOnly?: boolean;
+  /** A shared location pin, sent separately from the history marker text. */
+  location?: { latitude: number; longitude: number };
 }
 
 /**
@@ -105,6 +107,7 @@ export async function handleTextMessage(
       messageId,
       isGroupAdmin: options?.isGroupAdmin,
       phone: phone ?? undefined,
+      location: options?.location,
       image,
       document,
     });

@@ -118,7 +118,7 @@ async function start() {
           { name: 'Health', description: 'Health check endpoints' },
           { name: 'Webhook', description: 'Telegram webhook endpoints' },
           { name: 'Messaging', description: 'Text messaging, reactions, typing' },
-          { name: 'Media', description: 'Platform-specific media (location/contact are 501)' },
+          { name: 'Media', description: 'Media (images/documents), location and contact sharing' },
         ],
         components: {
           securitySchemes: {

@@ -38,6 +38,14 @@ if (groupGating.invalid) {
   console.warn(`[config] Invalid GROUP_GATING "${process.env.GROUP_GATING}", using "jid"`);
 }
 
+/** Comma-separated command names (leading `/` and case ignored); empty = none. */
+function parseCommandList(raw: string | undefined): string[] {
+  return (raw ?? '')
+    .split(',')
+    .map((entry) => entry.trim().replace(/^\/+/, '').toLowerCase())
+    .filter(Boolean);
+}
+
 function parseNonNegativeInt(name: string, defaultValue: number): number {
   const raw = process.env[name];
   if (raw === undefined || raw === '') return defaultValue;
@@ -53,6 +61,9 @@ export const config = {
   // The bot's name, shared with the AI API. Here it is one of the names a typed
   // `@Name` group mention is matched against (utils/typed-mention.ts).
   botName: (process.env.BOT_NAME || '').trim(),
+  // Group messages starting with one of these commands address the bot by
+  // itself (a fork's region command, say), without an @mention.
+  selfAddressingCommands: parseCommandList(process.env.SELF_ADDRESSING_COMMANDS),
   // GROUP_MENTION_WINDOW_SECONDS: after a group message mentions the bot, the
   // same sender's next message within this window counts as addressed (e.g. a
   // voice note after "@bot"). 0 disables it.

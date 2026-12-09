@@ -57,6 +57,8 @@ interface MessageOptions {
   isGroupAdmin?: boolean;
   phone?: string;
   whatsappLid?: string;
+  /** A shared location pin (coordinates travel apart from the marker text). */
+  location?: { latitude: number; longitude: number };
   /** Called with the reply images when the job completes with any. */
   onMedia?: (jobId: string, media: JobMedia[]) => void;
 }
