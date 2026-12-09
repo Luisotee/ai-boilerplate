@@ -53,9 +53,21 @@ def is_no_send(text: str) -> bool:
     return bool(_SENTINEL_RE.fullmatch((text or "").strip()))
 
 
-def build_prompt(*, content: str, chat_type: str) -> str:
-    """FIXED_RULES + the audience rule + the operator's prompt."""
+def build_prompt(*, content: str, chat_type: str, region: str | None = None) -> str:
+    """FIXED_RULES + the audience rule + the operator's prompt.
+
+    ``{region}`` and the region provider's placeholder become ``region`` when a
+    region is known; without a provider (or region) they are left as written.
+    """
     body = content.strip()[:MAX_PROMPT_CHARS]
+    if region is not None:
+        from ..plugins import region_provider
+
+        provider = region_provider()
+        body = body.replace("{region}", region)
+        alias = getattr(provider, "placeholder", None) if provider is not None else None
+        if alias:
+            body = body.replace(alias, region)
     return "\n\n".join(
         [FIXED_RULES, _AUDIENCE_RULES.get(chat_type, _AUDIENCE_RULES["group"]), body]
     )
@@ -96,7 +108,7 @@ async def generate_text(
     from ..embeddings import create_embedding_service
     from ..plugins import run_deps_extenders
 
-    prompt = build_prompt(content=content, chat_type=chat_type)
+    prompt = build_prompt(content=content, chat_type=chat_type, region=region)
     result = GeneratedText(prompt=prompt)
     db = SessionLocal()  # its own Session: runs execute concurrently
     try:

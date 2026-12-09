@@ -51,6 +51,7 @@ from .broadcast_consumer import (
     _deliver,
     classify_outcome,
 )
+from .scheduled_notice import bind_loop
 from .scheduled_runner import (
     FAILED,
     READY,
@@ -323,4 +324,5 @@ async def _fast_lane() -> None:
 async def run_scheduled_sender() -> None:
     """Worker loop: send ready scheduled runs (a Baileys lane and a fast lane)."""
     logger.info("📤 Starting scheduled sender")
+    bind_loop()  # creator notices dispatched from the DB steps run on this loop
     await asyncio.gather(_baileys_lane(), _fast_lane())

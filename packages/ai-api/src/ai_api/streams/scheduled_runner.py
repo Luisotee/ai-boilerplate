@@ -52,6 +52,17 @@ from ..services.schedule import format_local
 from ..services.scheduled_tasks import group_creator_allowed, utcnow, zone
 from ..services.task_creator import creator_verdict
 from ..whitelist import chat_in_scope, parse_whitelist
+from .scheduled_notice import (
+    DISABLED_REASON,
+    NOTICE_DISABLED,
+    NOTICE_FIRST,
+    REASON_MAX_CHARS,
+    Notice,
+    build_notice,
+    dispatch,
+    reason_after_token,
+    recent_agent_failure,
+)
 
 #: Consecutive failed runs after which a task is disabled (shown in /admin).
 MAX_CONSECUTIVE_FAILURES = 3
@@ -186,10 +197,13 @@ def apply_outcome(
     now: datetime,
     *,
     retry_at: datetime | None = None,
-) -> None:
+) -> str | None:
     """Update a task after one of its runs ended (the caller commits).
 
-    ``retry_at`` re-arms a one-shot whose send provably went nowhere.
+    ``retry_at`` re-arms a one-shot whose send provably went nowhere. Returns
+    which notice the creator is due (``NOTICE_FIRST`` on the first ``agent_failed``
+    of a streak of a recurring task, ``NOTICE_DISABLED`` when this run disabled
+    the task because of them), or None.
     """
     task.last_run_at = now
     task.last_status = status
@@ -199,11 +213,21 @@ def apply_outcome(
         task.run_count = (task.run_count or 0) + 1
     elif status in FAILURE_STATUSES and error_code not in NOT_COUNTED_FAILURES:
         task.consecutive_failures = (task.consecutive_failures or 0) + 1
+    # The agent-failure counter counts only runs the agent gave up on: any other
+    # outcome leaves it (a model error on the retry must not hide an earlier
+    # ``agent_failed`` that nothing told the creator about).
+    notice = None
+    if status == FAILED and error_code == AGENT_FAILED:
+        task.consecutive_agent_failures = (task.consecutive_agent_failures or 0) + 1
+        if task.consecutive_agent_failures == 1:
+            notice = NOTICE_FIRST
+    elif status in (SENT, SILENT):
+        task.consecutive_agent_failures = 0
     if task.status != "active":
-        return
+        return None
     if retry_at is not None:
         task.next_run_at = retry_at
-        return
+        return None  # a one-shot with a retry armed is told only if it gives up
     if task.run_at is not None:  # one-shot: this was its only slot
         task.next_run_at = None
         if status in (SENT, SILENT):
@@ -211,7 +235,22 @@ def apply_outcome(
         else:
             task.status = "disabled"
             task.disabled_reason = error_code or status
-        return
+            if (task.consecutive_agent_failures or 0) > 0:
+                # Told however it ended (a model error on the retry, a skip): an
+                # earlier attempt gave up and nothing was told yet.
+                return NOTICE_DISABLED
+        return None
+    agent_limit = runtime_config.get("scheduled_task_max_agent_failures")
+    if agent_limit and task.consecutive_agent_failures >= agent_limit:
+        task.status = "disabled"
+        task.disabled_reason = DISABLED_REASON
+        task.next_run_at = None
+        logger.warning(
+            "Scheduled task %s disabled after %d consecutive agent failures",
+            task.id,
+            task.consecutive_agent_failures,
+        )
+        return NOTICE_DISABLED
     if task.consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
         task.status = "disabled"
         task.disabled_reason = "consecutive_failures"
@@ -222,6 +261,7 @@ def apply_outcome(
             task.consecutive_failures,
             error_code or status,
         )
+    return notice
 
 
 def settle(
@@ -233,21 +273,28 @@ def settle(
     now: datetime,
     *,
     retry_at: datetime | None = None,
-) -> None:
+) -> str | None:
+    """Settle ``run`` and its task; returns the notice due to the creator, if any."""
     run.status = status
     run.error_code = error_code
     run.finished_at = now
     # Every terminal path settles here: the trace was only carried to the
     # history row (record), so it never lingers on a finished run.
     run.tool_calls = None
-    if task is not None:
-        apply_outcome(task, status, error_code, now, retry_at=retry_at)
+    if task is None:
+        return None
+    return apply_outcome(task, status, error_code, now, retry_at=retry_at)
 
 
 def _one_shot_retry_at(db, task: ScheduledTask, now: datetime) -> datetime | None:
     if task.run_at is None or task.status != "active":
         return None
-    attempts = db.query(func.count(TaskRun.id)).filter(TaskRun.task_id == task.id).scalar() or 0
+    attempts = (
+        db.query(func.count(TaskRun.id))
+        .filter(TaskRun.task_id == task.id, TaskRun.scheduled_for >= task.run_at)
+        .scalar()
+        or 0
+    )
     return now + ONE_SHOT_RETRY_DELAY if attempts < ONE_SHOT_ATTEMPTS else None
 
 
@@ -266,6 +313,43 @@ def record(
     Returns False and changes nothing when the run moved on meanwhile (the
     orphan sweep settled it): a late outcome never rewrites a settled run.
     """
+    return _settle_run(
+        run_id,
+        expected,
+        status,
+        error_code,
+        history_text=history_text,
+        tool_calls=tool_calls,
+        provably_not_sent=provably_not_sent,
+    )[0]
+
+
+def record_agent_failed(run_id: uuid.UUID, reason: str | None) -> Notice | None:
+    """Settle a run the agent gave up on (``failed/agent_failed``); returns the notice due.
+
+    Nothing was sent, so a one-shot gets its bounded retry like a send that
+    provably went nowhere; a recurring task just waits for its next slot.
+    """
+    return _settle_run(
+        run_id, RUNNING, FAILED, AGENT_FAILED, provably_not_sent=True, reason=reason
+    )[1]
+
+
+def _settle_run(
+    run_id: uuid.UUID,
+    expected: str,
+    status: str,
+    error_code: str | None = None,
+    *,
+    history_text: str | None = None,
+    tool_calls: list | None = None,
+    provably_not_sent: bool = False,
+    reason: str | None = None,
+) -> tuple[bool, Notice | None]:
+    """``record``'s work: (settled, the notice due to the creator, if any).
+
+    The notice is built and dispatched after the commit (``notify_creator``).
+    """
     now = utcnow()
     db = SessionLocal()
     try:
@@ -282,12 +366,14 @@ def record(
                 expected,
                 status,
             )
-            return False
+            return False, None
         task = db.get(ScheduledTask, run.task_id)
         retry_at = (
             _one_shot_retry_at(db, task, now) if provably_not_sent and task is not None else None
         )
-        settle(db, run, task, status, error_code, now, retry_at=retry_at)
+        settle_notice = settle(db, run, task, status, error_code, now, retry_at=retry_at)
+        if settle_notice == NOTICE_FIRST and recent_agent_failure(db, task, run, now):
+            settle_notice = None  # an intermittent failure already warned this week
         if history_text is not None and task is not None:
             db.add(
                 ConversationMessage(
@@ -298,9 +384,29 @@ def record(
                 )
             )
         db.commit()
-        return True
+        notice = notify_creator(db, task, settle_notice, reason, now, run_id)
+        return True, notice
     finally:
         db.close()
+
+
+def notify_creator(
+    db, task: ScheduledTask | None, kind: str | None, reason: str | None, now: datetime, run_id
+) -> Notice | None:
+    """Build the notice a settled run is due and hand it to the worker's loop.
+
+    Called after the commit and never raises: a creator who can't be reached is
+    logged and skipped, and can't undo an outcome that is already recorded.
+    """
+    if kind is None or task is None:
+        return None
+    try:
+        notice = build_notice(db, task, kind, reason, now)
+    except Exception:
+        logger.warning("Scheduled run %s: could not build its notice", run_id, exc_info=True)
+        return None
+    dispatch(notice)
+    return notice
 
 
 def record_creator_verdict(run_id: uuid.UUID, expected: str, verdict: str) -> bool:
@@ -495,7 +601,7 @@ async def _agent_reply(job: _Job, now: datetime) -> tuple[str, list | None] | No
         db.close()
     reply = markdown_to_whatsapp(reply)
     if is_failed(reply):
-        raise AgentGaveUp(reply.strip()[:200])
+        raise AgentGaveUp(reason_after_token(reply)[:REASON_MAX_CHARS])
     if is_silent(reply):
         return None
     text = join_bursts(reply)
@@ -534,9 +640,7 @@ async def _process(run_id: uuid.UUID) -> None:
         logger.warning("Scheduled run %s: agent could not do the task: %s", run_id, gave_up)
         # Nothing was sent, so a one-shot gets its bounded retry like a send that
         # provably went nowhere; a recurring task just waits for its next slot.
-        await asyncio.to_thread(
-            record, run_id, RUNNING, FAILED, AGENT_FAILED, provably_not_sent=True
-        )
+        await asyncio.to_thread(record_agent_failed, run_id, str(gave_up))
         return
     except MODEL_ERRORS:
         logger.error("Scheduled run %s: AI model failed", run_id, exc_info=True)

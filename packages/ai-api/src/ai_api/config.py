@@ -197,6 +197,8 @@ class Settings(BaseSettings):
     scheduled_tasks_max_per_chat: int = Field(10, ge=1, le=1000)
     scheduled_tasks_min_interval_minutes: int = Field(60, ge=1, le=10080)
     scheduled_tasks_max_runs_per_day: int = Field(24, ge=1, le=1000)
+    # 0 disables the check.
+    scheduled_task_max_agent_failures: int = Field(0, ge=0, le=100)
 
     # Token Management
     max_context_tokens: int = 50000

@@ -529,7 +529,8 @@ async def process_chat_job_direct(
                         "total_chunks": chunk_index,
                         "user_message_id": user_message_id,
                         "status": "failed",
-                        "error": str(e),
+                        # Not str(e): it reaches the clients via GET /chat/job.
+                        "error": "chat job crashed",
                     },
                 )
                 logger.info(f"[Job {job_id}] Wrote failed-status metadata")

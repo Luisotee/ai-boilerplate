@@ -371,6 +371,16 @@ REGISTRY: list[SettingSpec] = [
         "speech",
         "Maximum characters accepted for TTS synthesis.",
     ),
+    SettingSpec(
+        "scheduled_task_max_agent_failures",
+        "int",
+        True,
+        "scheduled",
+        "Disable a scheduled task after this many consecutive agent failures "
+        "(0 disables the check).",
+        minimum=0,
+        maximum=100,
+    ),
     # --- Hot: broadcasts (read per send by streams/broadcast_consumer.py) ---
     SettingSpec(
         "broadcast_footer",

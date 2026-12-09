@@ -177,7 +177,22 @@ async def memory(ctx: RunContext[AgentDeps], operations: list[MemoryOperation]) 
         # In a group, dropping most of the document (a wipe included) is what
         # /memories clear reserves for admins; additive and small edits stay
         # open to every member. Fails closed (group_admin_refusal).
-        if is_destructive_rewrite(previous, content):
+        # An untrusted save is also measured against the last trusted state (the
+        # /memories undo backup): without that, several edits that each keep over
+        # half of the previous save wear the document down to nothing.
+        destructive = is_destructive_rewrite(previous, content)
+        baseline = mem.previous_content or ""
+        # The backup is the baseline only while the current notes still descend from
+        # it (over half of it kept): after a clear or an undo the notes are new text,
+        # and measuring them against the pre-clear document would lock members out.
+        if (
+            not destructive
+            and mem.content_trusted is False
+            and baseline.strip()
+            and not is_destructive_rewrite(baseline, previous)
+        ):
+            destructive = is_destructive_rewrite(baseline, content)
+        if destructive:
             refusal = group_admin_refusal(
                 ctx.deps, "remove most of this group's memory", "/memories clear"
             )

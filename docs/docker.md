@@ -12,6 +12,11 @@ Detail behind the Docker and logging rules in the root `CLAUDE.md` / `AGENTS.md`
 
 pino-pretty is used only when `NODE_ENV !== 'production'` (the Dockerfiles set `production`, so containers emit plain JSON). All three clients handle SIGTERM/SIGINT with `app.close()` in try/catch, flush Sentry and exit 0 (the Baileys client gives `app.close()` a 4s head start so in-flight sends finish, then ends its socket, fails queued sends and waits up to 3s for a pending `creds.json` write, which is atomic, then gives `app.close()` at most 8s more; its service has `stop_grace_period: 20s`); startup failures and `unhandledRejection` still go through `shutdownWithError` (Sentry flush, exit 1).
 
+## Observability
+
+- **Sentry** is opt-in per service (`SENTRY_DSN_NODE` on the three Node clients, `SENTRY_DSN` on the AI API and its worker). The AI API scrubs every event before sending (`monitoring._scrub_event`): request bodies are dropped, sensitive headers (authorization, cookies, API keys) masked, and `include_local_variables` stays off.
+- **Metrics**: setting `METRICS_ENABLED=true` serves Prometheus metrics at `/metrics` on the three clients and the AI API. The endpoint requires `X-API-Key` or a Bearer token, and its labels are route templates (never raw paths). The `monitoring` compose profile runs Grafana Alloy, which scrapes all four and remote-writes to Grafana Cloud.
+
 ## Build-context ignore files
 
 The TS clients build from the repo root, so a `packages/<pkg>/.dockerignore` would be ignored. Each uses an allowlist `packages/<pkg>/Dockerfile.dockerignore` (BuildKit uses it *instead of* the root `.dockerignore`), which is why their contexts are a few hundred KB. The ai-api context is `packages/ai-api`, so its own `.dockerignore` applies. Keep the `.logfire/` exclusions in all of them.

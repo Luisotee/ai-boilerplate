@@ -304,6 +304,19 @@ _STRINGS: dict[str, dict[str, str]] = {
         "prompt.whole_override": "Whole prompt (override)",
         "trace.no_repeat": "Do not repeat it without a new request.)",
         "trace.override": "Whole prompt (override)",
+        # -- effective prompt (titles only; the model sees the bodies) ------
+        "prompt.hook.base": "Base prompt",
+        "prompt.hook.formatting": "Formatting",
+        "prompt.hook.language": "Language",
+        "prompt.hook.shared_groups": "Shared groups",
+        "prompt.hook.bug_reports": "Bug reports",
+        "prompt.hook.current_date": "Current date",
+        "prompt.hook.core_memory": "Core memory",
+        "prompt.section.identity": "Identity",
+        "prompt.section.tone": "Tone",
+        "prompt.section.tools": "Tool rules",
+        "prompt.section.bursts": "Message bursts",
+        "prompt.section.operator": "Operator instructions",
         # -- scheduled sends ----------------------------------------------
         "sched.once": "Once",
         "sched_agent.rules": (
@@ -327,6 +340,29 @@ _STRINGS: dict[str, dict[str, str]] = {
         ),
         "sched_agent.silent": "SILENT",
         "sched_agent.silent_envio": "SILENT|SEM_ENVIO",
+        # -- scheduled-task notices ----------------------------------------
+        "scheduled_notice.label": "Schedule #{id} ({schedule}{where})",
+        "scheduled_notice.where_group": ", in the group “{name}”",
+        "scheduled_notice.where_group_anon": ", in the group",
+        "scheduled_notice.why": " Reason: {reason}",
+        "scheduled_notice.last": " Last reason: {reason}",
+        "scheduled_notice.count_attempts": "it failed on every attempt",
+        "scheduled_notice.count_recurring": "it failed {count} times in a row",
+        "scheduled_notice.hint_dm": (
+            "To change the text or the time, or cancel, ask me specifying #{id}."
+        ),
+        "scheduled_notice.hint_group": (
+            "To change the text or the time, or cancel, ask in the group{here} (admins only)."
+        ),
+        "scheduled_notice.hint_here": ", or here naming the group and #{id}",
+        "scheduled_notice.limit": " If it fails {count} times in a row, it will be disabled.",
+        "scheduled_notice.first": (
+            "⚠️ {label} could not be done now and nothing was sent.{why} {hint}{limit}"
+        ),
+        "scheduled_notice.disabled": (
+            "{label} was disabled: {count} without sending anything.{last} "
+            "To resume, fix the cause and create a new schedule."
+        ),
         # -- openai-compatible API ----------------------------------------
         "openai.too_many_keys": "Too many invalid API key attempts.",
         "openai.invalid_key": "Invalid or missing API key.",
@@ -720,6 +756,19 @@ _STRINGS: dict[str, dict[str, str]] = {
         "prompt.whole_override": "Prompt completo (substituição)",
         "trace.no_repeat": "Não repita sem um novo pedido.)",
         "trace.override": "Prompt completo (substituição)",
+        # -- effective prompt (titles only; the model sees the bodies) ------
+        "prompt.hook.base": "Prompt base",
+        "prompt.hook.formatting": "Formatação",
+        "prompt.hook.language": "Idioma",
+        "prompt.hook.shared_groups": "Grupos compartilhados",
+        "prompt.hook.bug_reports": "Relatórios de bug",
+        "prompt.hook.current_date": "Data de hoje",
+        "prompt.hook.core_memory": "Memória da conversa",
+        "prompt.section.identity": "Identidade",
+        "prompt.section.tone": "Tom",
+        "prompt.section.tools": "Regras de ferramentas",
+        "prompt.section.bursts": "Mensagens em rajada",
+        "prompt.section.operator": "Instruções do operador",
         # -- scheduled sends ----------------------------------------------
         "sched.once": "Uma vez",
         "sched_agent.rules": (
@@ -747,6 +796,29 @@ _STRINGS: dict[str, dict[str, str]] = {
         ),
         "sched_agent.silent": "SILENT",
         "sched_agent.silent_envio": "SILENT|SEM_ENVIO",
+        # -- scheduled-task notices ----------------------------------------
+        "scheduled_notice.label": "O agendamento #{id} ({schedule}{where})",
+        "scheduled_notice.where_group": ", no grupo “{name}”",
+        "scheduled_notice.where_group_anon": ", no grupo",
+        "scheduled_notice.why": " Motivo: {reason}",
+        "scheduled_notice.last": " Último motivo: {reason}",
+        "scheduled_notice.count_attempts": "falhou nas tentativas",
+        "scheduled_notice.count_recurring": "falhou {count} vezes seguidas",
+        "scheduled_notice.hint_dm": (
+            "Para mudar o texto ou o horário, ou cancelar, me peça informando o #{id}."
+        ),
+        "scheduled_notice.hint_group": (
+            "Para mudar o texto ou o horário, ou cancelar, peça no grupo{here} (só administradores)."
+        ),
+        "scheduled_notice.hint_here": ", ou aqui citando o nome do grupo e o #{id}",
+        "scheduled_notice.limit": " Se falhar {count} vezes seguidas, ele será desativado.",
+        "scheduled_notice.first": (
+            "⚠️ {label} não pôde ser feito agora e nada foi enviado.{why} {hint}{limit}"
+        ),
+        "scheduled_notice.disabled": (
+            "{label} foi desativado: {count} sem enviar nada.{last} "
+            "Para voltar a enviar, corrija a causa e crie um novo agendamento."
+        ),
         # -- openai-compatible API ----------------------------------------
         "openai.too_many_keys": "Muitas tentativas de chave de API inválida.",
         "openai.invalid_key": "Chave de API inválida ou ausente.",

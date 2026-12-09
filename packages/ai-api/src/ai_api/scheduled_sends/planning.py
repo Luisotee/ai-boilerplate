@@ -27,6 +27,7 @@ from ..services.broadcast import (
 #: Recipient ``error_code`` values this feature adds (open strings in FleetView).
 SKIP_OPTED_OUT_CAMPAIGN = "opted_out_campaign"
 SKIP_GENERATION_FAILED = "generation_failed"
+SKIP_NO_REGION = "no_region"
 
 
 def broadcast_audience(audience: str, users: Iterable[User]) -> str:

@@ -13,10 +13,14 @@ from ..logger import logger
 
 
 def find_send(db: Session, number: int) -> ScheduledSend | None:
-    """A send people can still stop or restart (not cancelled)."""
+    """A send people can still stop or restart (not cancelled, not a system send)."""
     return (
         db.query(ScheduledSend)
-        .filter(ScheduledSend.number == number, ScheduledSend.status != "cancelled")
+        .filter(
+            ScheduledSend.number == number,
+            ScheduledSend.status != "cancelled",
+            ScheduledSend.system_key.is_(None),
+        )
         .first()
     )
 
@@ -47,6 +51,7 @@ def listed_sends(db: Session, user: User) -> list[ScheduledSend]:
         .filter(
             ScheduledSend.status.in_(("active", "paused")),
             ScheduledSend.cron_expr.isnot(None),
+            ScheduledSend.system_key.is_(None),
         )
         .order_by(ScheduledSend.number)
         .all()

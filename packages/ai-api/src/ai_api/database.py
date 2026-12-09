@@ -370,6 +370,9 @@ class ScheduledSend(Base):
     next_run_at = Column(DateTime, nullable=True)  # naive UTC; NULL = nothing armed
     created_by = Column(String(120), nullable=True)
     idempotency_key = Column(String(128), unique=True, nullable=True)
+    # A plugin's transactional send (a weekly recap): hidden from the admin list
+    # and never armed by fire_due; the plugin owns its slot and hands it over.
+    system_key = Column(String(32), unique=True, index=True, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
@@ -719,6 +722,10 @@ class ScheduledTask(Base):
     last_status = Column(String(16), nullable=True)
     last_error = Column(String(64), nullable=True)
     consecutive_failures = Column(Integer, nullable=False, default=0)
+    # Consecutive runs that failed IN THE AGENT (status FAILED, error AGENT_FAILED).
+    # A separate counter: one broken prompt should not disable a task whose
+    # deliveries are fine, and a delivery outage should not count as agent failure.
+    consecutive_agent_failures = Column(Integer, nullable=False, default=0)
     run_count = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

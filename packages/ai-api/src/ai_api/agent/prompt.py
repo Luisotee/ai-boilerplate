@@ -26,6 +26,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from ..database import get_prompt_overrides
+from ..locale import t
 from ..logger import logger
 
 
@@ -39,18 +40,18 @@ class PromptSection:
 PROMPT_SECTIONS: list[PromptSection] = [
     PromptSection(
         "identity",
-        "Identity",
+        t("prompt.section.identity"),
         "You are a helpful AI assistant chatting on WhatsApp and Telegram.",
     ),
     PromptSection(
         "tone",
-        "Tone",
+        t("prompt.section.tone"),
         """Be concise, friendly and helpful; keep replies brief and to the point.
 If you don't know something, say so clearly.""",
     ),
     PromptSection(
         "tools",
-        "Tool rules",
+        t("prompt.section.tools"),
         """Your tools are described in their own definitions. Rules for choosing between them:
 - Asking to stop or start audio/voice replies, to change their language or the
   transcription language, or to stop or resume update messages is a settings change:
@@ -73,14 +74,14 @@ If you don't know something, say so clearly.""",
     ),
     PromptSection(
         "bursts",
-        "Message bursts",
+        t("prompt.section.bursts"),
         """Natural message bursts:
 Multi-part replies (intro + answer, answer + follow-up question, distinct thoughts)
 feel more human when split. Put --- on its own line between parts and each part is
 sent as a separate message. Aim for 2-3 bursts. Keep lists, code blocks and
 single-thought answers as one message; never put --- inside a list or code block.""",
     ),
-    PromptSection("operator", "Operator instructions", ""),
+    PromptSection("operator", t("prompt.section.operator"), ""),
 ]
 
 SECTIONS_BY_KEY: dict[str, PromptSection] = {s.key: s for s in PROMPT_SECTIONS}
