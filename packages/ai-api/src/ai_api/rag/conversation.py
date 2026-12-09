@@ -202,8 +202,8 @@ async def search_conversation_history(
         logger.error("query_embedding is required for search")
         return []
 
-    query_preview = query_text[:50] if query_text else "embedding"
-    logger.info(f"Semantic search for user {user_id}: '{query_preview}...' (limit: {limit})")
+    query_size = f"{len(query_text)} chars" if query_text else "embedding"
+    logger.info(f"Semantic search for user {user_id}: {query_size} (limit: {limit})")
 
     # Build exclusion clause
     exclude_clause = ""

@@ -386,7 +386,7 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
     images.extend({"data": i.data, "mimetype": i.mimetype} for i in chat_request.images or [])
     has_image = bool(images)
     logger.info(
-        f"Received request from {chat_request.whatsapp_jid}: {chat_request.message[:50]}... (has_image={has_image})"
+        f"Received request from {chat_request.whatsapp_jid}: {len(chat_request.message)} chars (has_image={has_image})"
     )
 
     if not _is_allowed(request, chat_request.whatsapp_jid, chat_request.phone):

@@ -101,7 +101,7 @@ async def search_conversation_history(ctx: RunContext[AgentDeps], search_query: 
         logger.info(f"Conversation RAG returned {len(messages)} results:")
         for i, msg in enumerate(messages, 1):
             logger.info(f"  [{i}] Similarity: {msg.get('similarity_score', 'N/A'):.3f}")
-            logger.info(f"      Full content: {msg['matched_message'].content}")
+            logger.info(f"      Full content: {len(msg['matched_message'].content or '')} chars")
 
         logger.info(f"Formatted results length: {len(formatted_results)} characters")
         logger.info(f"Full formatted results:\n{formatted_results}")

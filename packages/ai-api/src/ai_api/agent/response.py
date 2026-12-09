@@ -58,7 +58,7 @@ async def get_ai_response(
 
     logger.info("=" * 80)
     logger.info("🤖 AGENT STARTING")
-    logger.info(f"   User message: {user_message}")
+    logger.info(f"   User message: {len(user_message or '')} chars")
     logger.info(f"   History messages: {len(message_history) if message_history else 0}")
     logger.info(f"   Images: {len(all_images)}")
     logger.info(f"   Has dependencies: {agent_deps is not None}")
