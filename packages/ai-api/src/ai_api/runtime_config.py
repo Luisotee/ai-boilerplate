@@ -27,6 +27,7 @@ from typing import Any, Literal
 
 from pydantic_settings import BaseSettings
 
+from .broadcast_pacing import SETTING_MAXIMA
 from .config import settings
 from .logger import logger
 
@@ -46,6 +47,9 @@ class SettingSpec:
     description: str
     choices: tuple[str, ...] | None = None
     secret: bool = False
+    #: Inclusive bounds for numeric settings; a value outside them is rejected.
+    minimum: float | None = None
+    maximum: float | None = None
 
 
 # NOTE: only settings whose consumption site actually reads through
@@ -350,6 +354,14 @@ REGISTRY: list[SettingSpec] = [
         "Self-hosted Whisper base URL (empty disables self-hosted).",
     ),
     SettingSpec("whisper_model", "str", True, "speech", "Self-hosted Whisper model name."),
+    SettingSpec(
+        "tts_default_enabled",
+        "bool",
+        True,
+        "speech",
+        "Whether a chat created from now on starts with text-to-speech replies enabled. "
+        "Existing chats keep their choice.",
+    ),
     SettingSpec("tts_default_voice", "str", True, "speech", "Default Gemini TTS voice."),
     SettingSpec("tts_model", "str", True, "speech", "Gemini TTS model name."),
     SettingSpec(
@@ -383,6 +395,8 @@ REGISTRY: list[SettingSpec] = [
         True,
         "broadcast",
         "Baileys: minimum random pause between two broadcast messages.",
+        minimum=0,
+        maximum=SETTING_MAXIMA["broadcast_min_delay_seconds"],
     ),
     SettingSpec(
         "broadcast_max_delay_seconds",
@@ -390,6 +404,8 @@ REGISTRY: list[SettingSpec] = [
         True,
         "broadcast",
         "Baileys: maximum random pause between two broadcast messages.",
+        minimum=0,
+        maximum=SETTING_MAXIMA["broadcast_max_delay_seconds"],
     ),
     SettingSpec(
         "broadcast_batch_size",
@@ -397,6 +413,8 @@ REGISTRY: list[SettingSpec] = [
         True,
         "broadcast",
         "Baileys: messages sent before a longer batch pause.",
+        minimum=0,
+        maximum=SETTING_MAXIMA["broadcast_batch_size"],
     ),
     SettingSpec(
         "broadcast_batch_pause_seconds",
@@ -404,6 +422,8 @@ REGISTRY: list[SettingSpec] = [
         True,
         "broadcast",
         "Baileys: length of the pause after each batch (±30% jitter).",
+        minimum=0,
+        maximum=SETTING_MAXIMA["broadcast_batch_pause_seconds"],
     ),
     SettingSpec(
         "broadcast_daily_limit",
@@ -412,6 +432,8 @@ REGISTRY: list[SettingSpec] = [
         "broadcast",
         "Baileys: broadcast messages per rolling 24h across all broadcasts (0 = no cap). "
         "The broadcast waits, still running, when the cap is reached.",
+        minimum=0,
+        maximum=SETTING_MAXIMA["broadcast_daily_limit"],
     ),
     SettingSpec(
         "broadcast_send_window",
@@ -539,6 +561,15 @@ def _source_value(key: str) -> Any:
     return getattr(settings, key)
 
 
+def _check_bounds(spec: SettingSpec, value: int | float) -> int | float:
+    """Reject a numeric override outside the spec's inclusive bounds."""
+    if spec.minimum is not None and value < spec.minimum:
+        raise ValueError(f"'{spec.key}' must be at least {spec.minimum:g}")
+    if spec.maximum is not None and value > spec.maximum:
+        raise ValueError(f"'{spec.key}' must be at most {spec.maximum:g}")
+    return value
+
+
 def coerce_value(spec: SettingSpec, value: Any) -> Any:
     """Validate and normalise an incoming override value for ``spec``.
 
@@ -553,11 +584,11 @@ def coerce_value(spec: SettingSpec, value: Any) -> Any:
     if spec.type == "int":
         if isinstance(value, bool) or not isinstance(value, int):
             raise ValueError(f"'{spec.key}' must be an integer")
-        return value
+        return _check_bounds(spec, value)
     if spec.type == "float":
         if isinstance(value, bool) or not isinstance(value, int | float):
             raise ValueError(f"'{spec.key}' must be a number")
-        return float(value)
+        return _check_bounds(spec, float(value))
     # str
     if not isinstance(value, str):
         raise ValueError(f"'{spec.key}' must be a string")

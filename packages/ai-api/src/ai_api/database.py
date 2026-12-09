@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import UTC, datetime
 from enum import Enum
@@ -1267,7 +1268,14 @@ def get_or_create_preferences(db, user_id: str) -> ConversationPreferences:
     )
 
     if not prefs:
-        prefs = ConversationPreferences(user_id=user_id)
+        # Lazy import: runtime_config imports SessionLocal from this module.
+        from .runtime_config import runtime_config
+
+        # The model default stays False; an operator can make new chats start with
+        # TTS on via the hot setting. Existing chats keep their own choice.
+        prefs = ConversationPreferences(
+            user_id=user_id, tts_enabled=runtime_config.get("tts_default_enabled")
+        )
         db.add(prefs)
         db.commit()
         db.refresh(prefs)
@@ -1367,6 +1375,20 @@ def set_setting_overrides_batch(db, mapping: dict[str, str]) -> None:
             db.add(row)
         else:
             row.value = value
+
+
+def set_setting_override(db, key: str, value) -> None:
+    """Upsert one runtime-setting override without committing.
+
+    ``value`` is stored as JSON text (a non-string is encoded); the caller
+    commits, as with ``set_setting_overrides_batch``.
+    """
+    raw = value if isinstance(value, str) else json.dumps(value)
+    row = db.query(RuntimeSetting).filter(RuntimeSetting.key == key).first()
+    if row is None:
+        db.add(RuntimeSetting(key=key, value=raw))
+    else:
+        row.value = raw
 
 
 def delete_setting_override(db, key: str) -> bool:

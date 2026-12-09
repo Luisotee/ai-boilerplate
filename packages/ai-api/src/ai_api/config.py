@@ -174,7 +174,8 @@ class Settings(BaseSettings):
     broadcast_footer: str = (
         "_Don't want these updates? Just ask me to stop them, or send /broadcast off._"
     )
-    # Extra footer line on scheduled sends (Envios programados); {number} = the send's number.
+    # Extra footer line on scheduled sends (Envios programados); {number} (or the
+    # pt-BR {numero}) is replaced by the send's number.
     scheduled_send_footer: str = "_To stop only this message, send /broadcast off {number}._"
     broadcast_min_delay_seconds: int = Field(20, ge=0, le=MAX_DELAY_SECONDS)
     broadcast_max_delay_seconds: int = Field(60, ge=0, le=MAX_DELAY_SECONDS)
@@ -305,6 +306,8 @@ class Settings(BaseSettings):
     # Text-to-Speech
     tts_model: str = "gemini-2.5-flash-preview-tts"
     tts_default_voice: str = "Kore"
+    # Default for a chat created from now on; existing chats keep their choice.
+    tts_default_enabled: bool = False
     tts_max_text_length: int = 5000
 
     # Chat Clients

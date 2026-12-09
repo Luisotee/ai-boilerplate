@@ -288,6 +288,8 @@ def record_auto_report(
     conversation_type: str | None = None,
     job_id: str | None = None,
     document_id: str | None = None,
+    category: str | None = None,
+    with_models: bool | None = None,
 ) -> None:
     """Record an automatic report. Never raises — it runs on failure paths.
 
@@ -297,6 +299,10 @@ def record_auto_report(
 
     ``location`` overrides the traceback frame in the fingerprint (a PDF
     failure has no traceback; it passes its normalised reason instead).
+
+    ``category`` labels reports that are not failures (an unverified claim).
+    ``with_models`` forces the model chain on or off; by default only
+    ``model_error`` reports carry it.
     """
     try:
         if not runtime_config.get("bug_reports_enabled"):
@@ -319,7 +325,12 @@ def record_auto_report(
             "conversation_type": conversation_type,
             "job_id": job_id,
             "document_id": document_id,
-            "models": current_models() if source == "model_error" else None,
+            "category": _truncate(category, 32) if category else None,
+            "models": (
+                current_models()
+                if (source == "model_error" if with_models is None else with_models)
+                else None
+            ),
         }
         db = SessionLocal()
         try:

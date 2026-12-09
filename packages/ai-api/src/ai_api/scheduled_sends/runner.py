@@ -72,7 +72,7 @@ def footer_for(number: int) -> str:
     """``broadcast_footer`` + this send's own opt-out line, as snapshotted on its broadcast."""
     base = (runtime_config.get("broadcast_footer") or "").strip()
     extra = (runtime_config.get("scheduled_send_footer") or "").strip()
-    extra = extra.replace("{number}", str(number))
+    extra = extra.replace("{number}", str(number)).replace("{numero}", str(number))
     return "\n".join(part for part in (base, extra) if part)
 
 

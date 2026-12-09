@@ -631,7 +631,11 @@ async def parse_and_execute(
     # omitted the field (Telegram never sent it; a failed Baileys groupMetadata
     # fetch leaves it unset) through, so any member could e.g. `/clean all` a group.
     if conversation_type == "group" and registered.admin_only and is_group_admin is not True:
-        return CommandResult(t("admin.refusal"))
+        # Two refusals: we know they are not an admin, or we could not find out
+        # (lookup failed / older client). Both fail closed; the text says which.
+        if is_group_admin is None:
+            return CommandResult(t("cmd.admin_unknown"))
+        return CommandResult(t("cmd.not_admin"))
 
     call = CommandCall(
         db=db,

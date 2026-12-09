@@ -339,6 +339,8 @@ class SettingItem(BaseModel):
     type: Literal["str", "int", "float", "bool"]
     description: str
     choices: list[str] | None = Field(None, description="Allowed values, if constrained")
+    minimum: float | None = Field(None, description="Smallest accepted numeric value")
+    maximum: float | None = Field(None, description="Largest accepted numeric value")
     secret: bool = Field(False, description="True if the value is masked")
     processes: list[SettingProcessValue] = Field(
         default_factory=list,

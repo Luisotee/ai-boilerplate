@@ -16,6 +16,7 @@ import re
 import secrets
 
 from ...database import ConversationMessage, is_group_jid
+from ...locale import t
 from ...logger import logger
 from ...queue.connection import get_redis_client
 from ..core import AgentDeps
@@ -46,11 +47,11 @@ def group_admin_refusal(deps: AgentDeps, what: str, command: str) -> str | None:
     if is_trusted_sender(deps):
         return None
     logger.info("Tool refused in group %s: sender is not a confirmed admin", deps.whatsapp_jid)
-    return f"Only a group admin can {what}. An admin can ask me, or send {command}."
+    return t("group.admin_refusal", what=what, command=command)
 
 
 def _confirm_words(nonce: str) -> str:
-    return f"confirm {nonce}"
+    return t("confirm.word", nonce=nonce)
 
 
 def _pending_text(deps: AgentDeps, summary: str, nonce: str) -> str:
@@ -116,7 +117,7 @@ async def group_action_gate(
         )
         if not sender:
             logger.warning("group_action_gate: sender of the asking message unknown, refusing")
-            return "I can't tell who is asking, so I won't do that. Please try again."
+            return t("group.sender_unknown")
 
         digest = hashlib.sha256(
             json.dumps([action, args], sort_keys=True, default=str).encode()

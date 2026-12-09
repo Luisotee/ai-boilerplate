@@ -160,6 +160,18 @@ _STRINGS: dict[str, dict[str, str]] = {
         ),
         # -- command dispatch ---------------------------------------------
         "admin.refusal": "Only group administrators can use this command.",
+        "cmd.not_admin": "Only group administrators can use this command.",
+        "cmd.admin_unknown": (
+            "I couldn't confirm whether you are a group administrator. "
+            "Please try again in a moment."
+        ),
+        "confirm.word": "confirm {nonce}",
+        "group.admin_refusal": (
+            "Only a group admin can {what}. An admin can ask me, or send {command}."
+        ),
+        "group.sender_unknown": (
+            "I can't tell who is asking, so I won't do that. Please try again."
+        ),
         "cmd.unknown": "Unknown command '{command}'. Use /help to see the available commands.",
         # -- linking -------------------------------------------------------
         "link.locked": "Too many failed link attempts. Please try again in a few minutes.",
@@ -235,6 +247,43 @@ _STRINGS: dict[str, dict[str, str]] = {
         ),
         "notice.expired": "Sorry, I couldn't answer your message in time. Please send it again.",
         "location.marker": "[Location: {latitude}, {longitude}]",
+        "weather.code.0": "Clear sky",
+        "weather.code.1": "Mainly clear",
+        "weather.code.2": "Partly cloudy",
+        "weather.code.3": "Overcast",
+        "weather.code.45": "Foggy",
+        "weather.code.48": "Depositing rime fog",
+        "weather.code.51": "Light drizzle",
+        "weather.code.53": "Moderate drizzle",
+        "weather.code.55": "Dense drizzle",
+        "weather.code.61": "Slight rain",
+        "weather.code.63": "Moderate rain",
+        "weather.code.65": "Heavy rain",
+        "weather.code.71": "Slight snow",
+        "weather.code.73": "Moderate snow",
+        "weather.code.75": "Heavy snow",
+        "weather.code.80": "Slight rain showers",
+        "weather.code.81": "Moderate rain showers",
+        "weather.code.82": "Violent rain showers",
+        "weather.code.95": "Thunderstorm",
+        "weather.code.96": "Thunderstorm with slight hail",
+        "weather.code.99": "Thunderstorm with heavy hail",
+        "weather.wind.N": "north",
+        "weather.wind.NNE": "north-northeast",
+        "weather.wind.NE": "northeast",
+        "weather.wind.ENE": "east-northeast",
+        "weather.wind.E": "east",
+        "weather.wind.ESE": "east-southeast",
+        "weather.wind.SE": "southeast",
+        "weather.wind.SSE": "south-southeast",
+        "weather.wind.S": "south",
+        "weather.wind.SSW": "south-southwest",
+        "weather.wind.SW": "southwest",
+        "weather.wind.WSW": "west-southwest",
+        "weather.wind.W": "west",
+        "weather.wind.WNW": "west-northwest",
+        "weather.wind.NW": "northwest",
+        "weather.wind.NNW": "north-northwest",
         "pdf.interrupted": (
             "Processing was interrupted repeatedly (worker restarted or ran out of memory)."
         ),
@@ -510,6 +559,18 @@ _STRINGS: dict[str, dict[str, str]] = {
         ),
         # -- command dispatch ---------------------------------------------
         "admin.refusal": "Apenas administradores do grupo podem usar este comando.",
+        "cmd.not_admin": "Apenas administradores do grupo podem usar este comando.",
+        "cmd.admin_unknown": (
+            "Não consegui confirmar se você é administrador do grupo. Tente de novo em instantes."
+        ),
+        "confirm.word": "confirmar {nonce}",
+        "group.admin_refusal": (
+            "Só um administrador do grupo pode {what}. Um administrador pode "
+            "me pedir, ou enviar {command}."
+        ),
+        "group.sender_unknown": (
+            "Não consigo saber quem está pedindo, então não vou fazer isso. Tente de novo."
+        ),
         "cmd.unknown": "Comando desconhecido '{command}'. Use /help para ver os comandos disponíveis.",
         # -- linking -------------------------------------------------------
         "link.locked": (
@@ -600,6 +661,43 @@ _STRINGS: dict[str, dict[str, str]] = {
             "Desculpe, não consegui responder sua mensagem a tempo. Envie-a novamente."
         ),
         "location.marker": "[Localização: {latitude}, {longitude}]",
+        "weather.code.0": "Céu limpo",
+        "weather.code.1": "Predomínio de sol",
+        "weather.code.2": "Parcialmente nublado",
+        "weather.code.3": "Nublado",
+        "weather.code.45": "Neblina",
+        "weather.code.48": "Neblina com geada",
+        "weather.code.51": "Garoa fraca",
+        "weather.code.53": "Garoa moderada",
+        "weather.code.55": "Garoa forte",
+        "weather.code.61": "Chuva fraca",
+        "weather.code.63": "Chuva moderada",
+        "weather.code.65": "Chuva forte",
+        "weather.code.71": "Neve fraca",
+        "weather.code.73": "Neve moderada",
+        "weather.code.75": "Neve forte",
+        "weather.code.80": "Pancadas de chuva fracas",
+        "weather.code.81": "Pancadas de chuva moderadas",
+        "weather.code.82": "Pancadas de chuva fortes",
+        "weather.code.95": "Trovoada",
+        "weather.code.96": "Trovoada com granizo leve",
+        "weather.code.99": "Trovoada com granizo forte",
+        "weather.wind.N": "norte",
+        "weather.wind.NNE": "norte-nordeste",
+        "weather.wind.NE": "nordeste",
+        "weather.wind.ENE": "leste-nordeste",
+        "weather.wind.E": "leste",
+        "weather.wind.ESE": "leste-sudeste",
+        "weather.wind.SE": "sudeste",
+        "weather.wind.SSE": "sul-sudeste",
+        "weather.wind.S": "sul",
+        "weather.wind.SSW": "sul-sudoeste",
+        "weather.wind.SW": "sudoeste",
+        "weather.wind.WSW": "oeste-sudoeste",
+        "weather.wind.W": "oeste",
+        "weather.wind.WNW": "oeste-noroeste",
+        "weather.wind.NW": "noroeste",
+        "weather.wind.NNW": "norte-noroeste",
         "pdf.interrupted": (
             "O processamento foi interrompido repetidamente (worker reiniciado ou sem memória)."
         ),
