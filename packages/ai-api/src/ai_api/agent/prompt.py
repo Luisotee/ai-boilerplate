@@ -130,11 +130,13 @@ def add_prompt_section(section: PromptSection, *, after: str | None = None) -> N
         SECTIONS_BY_KEY[section.key] = section
         return
     if after is None:
-        after = "operator"
-    anchor = SECTIONS_BY_KEY.get(after)
+        anchor_key, offset = "operator", 0
+    else:
+        anchor_key, offset = after, 1
+    anchor = SECTIONS_BY_KEY.get(anchor_key)
     if anchor is not None:
         idx = PROMPT_SECTIONS.index(anchor)
-        PROMPT_SECTIONS.insert(idx, section)
+        PROMPT_SECTIONS.insert(idx + offset, section)
     else:
         PROMPT_SECTIONS.append(section)
     SECTIONS_BY_KEY[section.key] = section

@@ -556,15 +556,17 @@ def register_alias(alias: str, target: str) -> None:
 
 def _resolve_alias(message: str) -> str:
     """Rewrite a leading alias to its target (longest alias prefix first)."""
+    lowered = message.lower()
     for alias in sorted(_ALIASES, key=len, reverse=True):
-        if message == alias or message.startswith(alias + " "):
+        if lowered == alias or lowered.startswith(alias + " "):
             return _ALIASES[alias] + message[len(alias) :]
     return message
 
 
 def _match_command(message: str) -> tuple[_RegisteredCommand, list[str]] | None:
+    lowered = message.lower()
     for name in sorted(_COMMANDS, key=len, reverse=True):
-        if message == name or message.startswith(name + " "):
+        if lowered == name or lowered.startswith(name + " "):
             rest = message[len(name) :].split()
             return _COMMANDS[name], rest
     return None

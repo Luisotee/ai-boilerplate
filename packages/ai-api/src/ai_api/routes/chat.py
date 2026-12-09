@@ -442,14 +442,18 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                 logger.info(f"Command executed for {chat_request.whatsapp_jid}: {link_command}")
                 return CommandResponse(is_command=True, response=response_text)
 
-            result = await parse_and_execute(
-                db,
-                str(user.id),
-                chat_request.whatsapp_jid,
-                chat_request.message,
-                conversation_type=chat_request.conversation_type,
-                is_group_admin=chat_request.is_group_admin,
-            )
+            async with get_redis_client() as redis_client:
+                result = await parse_and_execute(
+                    db,
+                    str(user.id),
+                    chat_request.whatsapp_jid,
+                    chat_request.message,
+                    conversation_type=chat_request.conversation_type,
+                    is_group_admin=chat_request.is_group_admin,
+                    redis=redis_client,
+                    sender_jid=chat_request.sender_jid,
+                    sender_name=chat_request.sender_name,
+                )
             if result is not None:
                 logger.info(
                     f"Command executed for {chat_request.whatsapp_jid}: {chat_request.message}"
