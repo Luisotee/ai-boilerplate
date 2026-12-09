@@ -100,6 +100,10 @@ class Settings(BaseSettings):
     # plugin.py fills the hooks in ai_api.plugins. See docs/plugins.md.
     bot: str = ""
 
+    # Language of the bot's own user-facing strings: "en" or "pt-BR". Chosen
+    # once at import; see ai_api/locale.py. Unknown values fall back to "en".
+    bot_locale: str = "en"
+
     # Queue
     # TTL (seconds) of job metadata in Redis. Keeps its legacy ARQ_KEEP_RESULT
     # env name from the retired arq worker so existing overrides still apply.

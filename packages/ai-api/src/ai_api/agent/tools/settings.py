@@ -12,8 +12,8 @@ from typing import Literal
 from pydantic_ai import RunContext
 
 from ...commands import (
-    LANGUAGE_NAMES,
     SUPPORTED_LANGUAGES,
+    language_name,
     handle_clean_command,
     set_broadcast_opt_out,
     settings_view,
@@ -113,7 +113,7 @@ async def _update_tts(deps: AgentDeps, enabled: bool | None, language: str | Non
 
         if language is not None:
             prefs.tts_language = language
-            changes.append(f"TTS language set to {LANGUAGE_NAMES.get(language, language)}")
+            changes.append(f"TTS language set to {language_name(language)}")
 
         if not changes:
             return (
@@ -159,7 +159,7 @@ async def _update_stt(deps: AgentDeps, language: str | None) -> str:
 
             prefs.stt_language = lang_code
             deps.db.commit()
-            result = f"STT language set to {LANGUAGE_NAMES.get(lang_code, lang_code)}."
+            result = f"STT language set to {language_name(lang_code)}."
 
         logger.info(f"STT settings for user {deps.user_id}: {result}")
         return result

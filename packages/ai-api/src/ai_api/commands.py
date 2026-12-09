@@ -23,6 +23,7 @@ from .database import (
     get_or_create_preferences,
 )
 from .kb_models import KnowledgeBaseDocument
+from .locale import t
 from .logger import logger
 from .plugins import CommandCall, CommandResult, on_user_clean_hooks
 from .services.bug_reports import scrub_user_reports
@@ -31,14 +32,12 @@ from .services.scheduled_tasks import cancel_chat_tasks
 # Supported language codes
 SUPPORTED_LANGUAGES = {"en", "es", "pt", "fr", "de"}
 
-# Language display names
-LANGUAGE_NAMES = {
-    "en": "English",
-    "es": "Spanish",
-    "pt": "Portuguese",
-    "fr": "French",
-    "de": "German",
-}
+
+def language_name(code: str | None) -> str:
+    """Display name of a language code in the configured locale."""
+    if not code:
+        return t("status.auto_detect")
+    return t(f"language.{code}")
 
 
 def strip_leading_mentions(message: str) -> str:
@@ -94,63 +93,48 @@ def format_settings(prefs: ConversationPreferences, broadcast_opt_out: bool | No
     ``broadcast_opt_out`` lives on the user row, not the preferences; the line is
     shown only when the caller passes it.
     """
-    tts_status = "enabled" if prefs.tts_enabled else "disabled"
-    tts_lang = LANGUAGE_NAMES.get(prefs.tts_language, prefs.tts_language)
-    stt_lang = (
-        LANGUAGE_NAMES.get(prefs.stt_language, prefs.stt_language)
-        if prefs.stt_language
-        else "auto-detect"
-    )
+    tts_status = t("status.enabled") if prefs.tts_enabled else t("status.disabled")
+    tts_lang = language_name(prefs.tts_language)
+    stt_lang = language_name(prefs.stt_language)
 
-    broadcast_line = ""
+    lines = [
+        t("settings.header"),
+        f"- {t('settings.tts', status=tts_status)}",
+        f"- {t('settings.tts_lang', lang=tts_lang)}",
+        f"- {t('settings.stt_lang', lang=stt_lang)}",
+    ]
     if broadcast_opt_out is not None:
-        broadcast_line = f"\n- Update announcements: {'off' if broadcast_opt_out else 'on'}"
+        status = t("status.off") if broadcast_opt_out else t("status.on")
+        lines.append(f"- {t('settings.announcements', status=status)}")
+    lines += ["", t("settings.footer")]
+    return "\n".join(lines)
 
-    return f"""Your current settings:
-- TTS: {tts_status}
-- TTS Language: {tts_lang}
-- STT Language: {stt_lang}{broadcast_line}
 
-Use /help to see available commands."""
+_CORE_HELP_KEYS = ("settings", "tts", "stt", "clean", "memories", "broadcast")
 
 
 def _get_help_text() -> str:
-    """Return help text with available commands."""
+    """Return help text with the core commands plus any the plugin registered."""
     lang_codes = ", ".join(sorted(SUPPORTED_LANGUAGES))
-    return f"""Available commands:
-
-/settings - Show current settings
-/tts on - Enable voice responses
-/tts off - Disable voice responses
-/tts lang [code] - Set TTS language
-/stt lang [code] - Set transcription language
-/stt lang auto - Use auto-detection for STT
-/clean - Delete conversation messages
-/clean data - Delete messages + conversation documents
-/clean all - Full reset (messages, documents, memories, preferences, scheduled tasks)
-/memories - Show saved core memories
-/memories clear - Delete all core memories
-/memories undo - Undo the last change to core memories
-/broadcast - Show whether update announcements are on
-/broadcast off - Stop receiving update announcements (groups: admins only)
-/broadcast on - Receive update announcements again (groups: admins only)
-/broadcast off [number] - Stop only one scheduled message (its number is in its footer)
-/link - Get a code to link this account to your other platform (WhatsApp ↔ Telegram)
-/link [code] - Enter a code from the other platform to complete linking
-/linkphone - (Telegram) Link by sharing your phone number instead of a code
-/unlink - Unlink your accounts
-/help - Show this message
-
-Reminders: just ask, e.g. "remind me tomorrow at 9:00 to call Ana" or "list my reminders".
-
-Language codes: {lang_codes}"""
+    blocks = [t("help.header"), ""]
+    blocks.extend(t(f"help.{key}") for key in _CORE_HELP_KEYS)
+    blocks.append(t("help.link"))
+    blocks.append(t("help.linkphone"))
+    blocks.append(t("help.unlink"))
+    for command in _COMMANDS.values():
+        key = command.help_key
+        if key and key not in _CORE_HELP_KEYS and key != "help":
+            blocks.append(t(f"help.{key}"))
+    blocks.append(t("help.help"))
+    blocks += ["", t("help.reminders"), "", t("help.language_codes", codes=lang_codes)]
+    return "\n".join(blocks)
 
 
 def _handle_tts_command(db: Session, prefs: ConversationPreferences, parts: list[str]) -> str:
     """Handle /tts commands."""
     if len(parts) < 2:
-        status = "enabled" if prefs.tts_enabled else "disabled"
-        return f"TTS is currently {status}. Use '/tts on', '/tts off', or '/tts lang [code]'."
+        status = t("status.enabled") if prefs.tts_enabled else t("status.disabled")
+        return t("tts.current", status=status)
 
     action = parts[1].lower()
 
@@ -158,58 +142,44 @@ def _handle_tts_command(db: Session, prefs: ConversationPreferences, parts: list
         prefs.tts_enabled = True
         db.commit()
         logger.info(f"TTS enabled for user {prefs.user_id}")
-        return "TTS has been enabled. I will now respond with voice messages."
+        return t("tts.on")
 
     elif action == "off":
         prefs.tts_enabled = False
         db.commit()
         logger.info(f"TTS disabled for user {prefs.user_id}")
-        return "TTS has been disabled. I will respond with text only."
+        return t("tts.off")
 
     elif action == "lang":
         if len(parts) < 3:
-            current = LANGUAGE_NAMES.get(prefs.tts_language, prefs.tts_language)
             codes = ", ".join(sorted(SUPPORTED_LANGUAGES))
-            return f"Current TTS language: {current}. Usage: /tts lang [code]. Available: {codes}"
+            return t("tts.lang_current", lang=language_name(prefs.tts_language), codes=codes)
 
         lang_code = parts[2].lower()
         if lang_code not in SUPPORTED_LANGUAGES:
             codes = ", ".join(sorted(SUPPORTED_LANGUAGES))
-            return f"Invalid language code '{lang_code}'. Available: {codes}"
+            return t("tts.lang_invalid", code=lang_code, codes=codes)
 
         prefs.tts_language = lang_code
         db.commit()
-        lang_name = LANGUAGE_NAMES.get(lang_code, lang_code)
         logger.info(f"TTS language set to {lang_code} for user {prefs.user_id}")
-        return f"TTS language set to {lang_name}."
+        return t("tts.lang_set", lang=language_name(lang_code))
 
     else:
-        return "Unknown TTS command. Use '/tts on', '/tts off', or '/tts lang [code]'."
+        return t("tts.unknown")
 
 
 def _handle_stt_command(db: Session, prefs: ConversationPreferences, parts: list[str]) -> str:
     """Handle /stt commands."""
     if len(parts) < 2:
-        current = (
-            LANGUAGE_NAMES.get(prefs.stt_language, prefs.stt_language)
-            if prefs.stt_language
-            else "auto-detect"
-        )
-        return f"STT language is currently: {current}. Use '/stt lang [code]' or '/stt lang auto'."
+        return t("stt.current", lang=language_name(prefs.stt_language))
 
     action = parts[1].lower()
 
     if action == "lang":
         if len(parts) < 3:
-            current = (
-                LANGUAGE_NAMES.get(prefs.stt_language, prefs.stt_language)
-                if prefs.stt_language
-                else "auto-detect"
-            )
             codes = ", ".join(sorted(SUPPORTED_LANGUAGES))
-            return (
-                f"Current STT language: {current}. Usage: /stt lang [code|auto]. Available: {codes}"
-            )
+            return t("stt.lang_current", lang=language_name(prefs.stt_language), codes=codes)
 
         lang_code = parts[2].lower()
 
@@ -217,20 +187,19 @@ def _handle_stt_command(db: Session, prefs: ConversationPreferences, parts: list
             prefs.stt_language = None
             db.commit()
             logger.info(f"STT language set to auto-detect for user {prefs.user_id}")
-            return "STT language set to auto-detect."
+            return t("stt.lang_auto")
 
         if lang_code not in SUPPORTED_LANGUAGES:
             codes = ", ".join(sorted(SUPPORTED_LANGUAGES))
-            return f"Invalid language code '{lang_code}'. Available: {codes}, auto"
+            return t("stt.lang_invalid", code=lang_code, codes=codes)
 
         prefs.stt_language = lang_code
         db.commit()
-        lang_name = LANGUAGE_NAMES.get(lang_code, lang_code)
         logger.info(f"STT language set to {lang_code} for user {prefs.user_id}")
-        return f"STT language set to {lang_name}."
+        return t("stt.lang_set", lang=language_name(lang_code))
 
     else:
-        return "Unknown STT command. Use '/stt lang [code]' or '/stt lang auto'."
+        return t("stt.unknown")
 
 
 def handle_clean_command(
@@ -334,21 +303,25 @@ def handle_clean_command(
 
     if level == "messages":
         if message_count == 0:
-            return "No messages found to delete."
+            return t("clean.none_messages")
         logger.info(f"Clean [messages] for user {user_id}: {message_count} messages deleted")
-        return f"Deleted {message_count} messages."
+        return t("clean.messages_many", count=message_count)
 
     if level == "data":
         if message_count == 0 and doc_count == 0:
-            return "No messages or documents found to delete."
+            return t("clean.none_data")
         parts = []
         if message_count > 0:
-            parts.append(f"{message_count} messages")
+            parts.append(t("clean.messages_plain", count=message_count))
         if doc_count > 0:
-            parts.append(f"{doc_count} documents")
-        summary = " and ".join(parts)
-        logger.info(f"Clean [data] for user {user_id}: {summary} deleted")
-        return f"Deleted {summary}. Conversation data cleared."
+            parts.append(
+                t("clean.doc_one") if doc_count == 1 else t("clean.doc_many", count=doc_count)
+            )
+        logger.info(f"Clean [data] for user {user_id}: {message_count} msgs, {doc_count} docs")
+        return t(
+            "clean.data_summary",
+            summary=t("clean.and", left=parts[0], right=parts[1]) if len(parts) == 2 else parts[0],
+        )
 
     # level == "all"
     if (
@@ -358,12 +331,9 @@ def handle_clean_command(
         and not had_prefs_changes
         and not cancelled_tasks
     ):
-        return "Nothing to reset. Your account is already clean."
+        return t("clean.nothing_reset")
     logger.info(f"Clean [all] for user {user_id}: full reset")
-    return (
-        "Full reset complete. All messages, documents, memories, preferences and "
-        "scheduled tasks have been cleared."
-    )
+    return t("clean.all")
 
 
 def set_broadcast_opt_out(db: Session, user_id: str, opt_out: bool) -> bool | None:
@@ -406,32 +376,23 @@ def _handle_broadcast_command(
     # (a trailing @mention, "please", "²") is ignored and the global switch runs.
     third = parts[2] if len(parts) > 2 else ""
     number_arg = int(third) if third.isascii() and third.isdigit() else None
-    subject = "This group" if is_group else "You"
+    subject = t("broadcast.subject_group") if is_group else t("broadcast.subject_you")
     if action in ("on", "off"):
         if is_group and is_group_admin is not True:
-            return "Only group admins can use this command."
+            return t("admin.refusal")
         if number_arg is not None:
             return _set_one_send(db, user_id, number_arg, action == "on", subject)
         previous = set_broadcast_opt_out(db, user_id, opt_out=action == "off")
         if previous is None:
-            return "Sorry, I couldn't update that setting. Please try again."
+            return t("broadcast.failed")
         if action == "off":
-            return (
-                f"Done. {subject} won't receive update announcements anymore. "
-                "Send /broadcast on to get them again."
-            )
-        return (
-            f"Done. {subject} will receive update announcements again. "
-            "Send /broadcast off to stop them."
-        )
+            return t("broadcast.off", subject=subject)
+        return t("broadcast.on", subject=subject)
 
     user = db.get(User, user_id)
-    status = "off" if user is not None and user.broadcast_opt_out else "on"
-    whose = " for this group" if is_group else ""
-    text = (
-        f"Update announcements are currently {status}{whose}. "
-        "Use '/broadcast on' or '/broadcast off'."
-    )
+    status = t("status.off") if user is not None and user.broadcast_opt_out else t("status.on")
+    whose = t("broadcast.whose_group") if is_group else ""
+    text = t("broadcast.status", status=status, whose=whose)
     listing = describe_subscriptions(db, user) if user is not None else ""
     return f"{text}\n\n{listing}" if listing else text
 
@@ -442,21 +403,18 @@ def _set_one_send(db: Session, user_id: str, number: int, subscribed: bool, subj
 
     user = db.get(User, user_id)
     if user is None:
-        return "Sorry, I couldn't update that setting. Please try again."
+        return t("broadcast.failed")
     send = find_send(db, number)
     if send is None:
-        return f"There is no scheduled message {number}. Send /broadcast to see the list."
+        return t("broadcast.no_send", number=number)
     if send.status == "finished":
-        return f"Scheduled message {send.number} ({send.name}) has ended; nothing more will come."
+        return t("broadcast.send_ended", number=send.number, name=send.name)
     set_send_opt_out(db, send, user, opt_out=not subscribed)
     if not subscribed:
-        return (
-            f"Done. {subject} won't receive scheduled message {send.number} ({send.name}) "
-            f"anymore. Send /broadcast on {send.number} to get it again."
-        )
-    reply = f"Done. {subject} will receive scheduled message {send.number} ({send.name}) again."
+        return t("broadcast.send_off", subject=subject, number=send.number, name=send.name)
+    reply = t("broadcast.send_on", subject=subject, number=send.number, name=send.name)
     if user.broadcast_opt_out:
-        reply += " Announcements are off overall: send /broadcast on to receive them."
+        reply += t("broadcast.send_on_note")
     return reply
 
 
@@ -466,13 +424,13 @@ def _handle_memories_command(db: Session, user_id: str, parts: list[str]) -> str
     if sub == "clear":
         mem = get_or_create_core_memory(db, user_id)
         if not mem.content:
-            return "No core memories to clear."
+            return t("memories.none")
         mem.previous_content = mem.content
         mem.content = ""
         mem.content_trusted = True  # an admin chose this state
         db.commit()
         logger.info(f"Cleared core memory for user {user_id}")
-        return "Core memories cleared. Send /memories undo to bring them back."
+        return t("memories.cleared")
 
     if sub == "undo":
         # One level: swap the document with its backup, so a second undo
@@ -480,23 +438,20 @@ def _handle_memories_command(db: Session, user_id: str, parts: list[str]) -> str
         # (agent/tools/memory.py backup_after_save).
         mem = get_or_create_core_memory(db, user_id)
         if mem.previous_content is None or mem.previous_content == mem.content:
-            return "Nothing to undo."
+            return t("memories.undo_nothing")
         mem.content, mem.previous_content = mem.previous_content, mem.content
         mem.content_trusted = True  # an admin chose this state
         db.commit()
         logger.info(f"Undid the last core memory change for user {user_id}")
         if not mem.content:
-            return "Undone. Core memories are now empty."
-        return f"Undone. Your core memories are now:\n\n{mem.content}"
+            return t("memories.undone_empty")
+        return t("memories.undone_body", content=mem.content)
 
     mem = get_or_create_core_memory(db, user_id)
     if not mem.content:
-        return (
-            "No core memories saved yet.\n\n"
-            "The AI will automatically save important facts about you during conversations."
-        )
+        return t("memories.empty_prompt")
 
-    return f"Your core memories:\n\n{mem.content}"
+    return t("memories.list", content=mem.content)
 
 
 # Commands that require group admin privileges (kept for callers/imports that
@@ -667,7 +622,7 @@ async def parse_and_execute(
 
     matched = _match_command(cleaned_message)
     if matched is None:
-        return CommandResult(f"Unknown command '{command}'. Use /help to see available commands.")
+        return CommandResult(t("cmd.unknown", command=command))
 
     registered, args = matched
 
@@ -676,7 +631,7 @@ async def parse_and_execute(
     # omitted the field (Telegram never sent it; a failed Baileys groupMetadata
     # fetch leaves it unset) through, so any member could e.g. `/clean all` a group.
     if conversation_type == "group" and registered.admin_only and is_group_admin is not True:
-        return CommandResult("Only group admins can use this command.")
+        return CommandResult(t("admin.refusal"))
 
     call = CommandCall(
         db=db,
