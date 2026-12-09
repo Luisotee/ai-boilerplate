@@ -164,6 +164,31 @@ class SystemSend:
 # ---------------------------------------------------------------------------
 
 
+def _require_async(fn: Any, what: str) -> None:
+    """Refuse a hook core awaits unless it is an ``async def`` (or a partial of one).
+
+    A plain function would run on the event loop and then fail at ``await`` on
+    every call (a sync weekly-recap tick did exactly that), so the plugin fails
+    at boot instead, where ``check_boot`` sees it.
+    """
+    target = getattr(fn, "__call__", None) if not inspect.isroutine(fn) else fn
+    if not (inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(target)):
+        name = getattr(fn, "__qualname__", repr(fn))
+        raise TypeError(f"{what} must be an async def, got {name}")
+
+
+def _require_sync(fn: Any, what: str) -> None:
+    """Refuse an ``async def`` where core calls the hook without awaiting it.
+
+    Its coroutine is truthy and never runs, so an async broadcast filter would
+    let every recipient through and an async redactor would scrub nothing.
+    """
+    target = getattr(fn, "__call__", None) if not inspect.isroutine(fn) else fn
+    if inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(target):
+        name = getattr(fn, "__qualname__", repr(fn))
+        raise TypeError(f"{what} must be a plain def (core does not await it), got {name}")
+
+
 class Registry:
     """Collects every hook a bot registers. One per loaded plugin."""
 
@@ -243,9 +268,11 @@ class Registry:
         self._middlewares.append((cls, opts))
 
     def on_startup(self, fn: Callable[[], Awaitable[None]]) -> None:
+        _require_async(fn, "on_startup hook")
         self._startups.append(fn)
 
     def on_shutdown(self, fn: Callable[[], Awaitable[None]]) -> None:
+        _require_async(fn, "on_shutdown hook")
         self._shutdowns.append(fn)
 
     # -- Group 4: slash commands --------------------------------------------
@@ -258,6 +285,7 @@ class Registry:
         help_key: str | None = None,
     ) -> None:
         """Register a slash command (names may have two words; longest wins)."""
+        _require_async(handler, f"command handler for {name}")
         from . import commands
 
         commands.register_command(name, handler, admin_only=admin_only, help_key=help_key)
@@ -277,16 +305,19 @@ class Registry:
         job_ext_keys: Sequence[str] = (),
     ) -> None:
         """Register a chat interceptor; ``job_ext_keys`` are the x_* fields it sets."""
+        _require_async(fn, "chat interceptor")
         if stage not in self._interceptors:
             raise ValueError(f"unknown chat interceptor stage: {stage}")
         self._interceptors[stage].append((fn, tuple(job_ext_keys)))
 
     def redactor(self, fn: Callable[[str], str]) -> None:
         """Register a text scrubber run before every message save."""
+        _require_sync(fn, "redactor")
         self._redactors.append(fn)
 
     def edit_guard(self, fn: Callable[[str], bool]) -> None:
         """Register a guard: True refuses editing a stored message with that content."""
+        _require_sync(fn, "edit guard")
         self._edit_guards.append(fn)
 
     # -- Group 6: agent -----------------------------------------------------
@@ -307,6 +338,7 @@ class Registry:
 
     def tool_filter(self, fn: Callable[[Any, Any], Awaitable[Any]]) -> None:
         """Chain a prepare_tools filter (after the built-in scheduled-run filter)."""
+        _require_async(fn, "tool filter")
         from .agent.core import add_tool_filter
 
         add_tool_filter(fn)
@@ -344,10 +376,12 @@ class Registry:
 
     def deps_extender(self, fn: Callable[[Mapping[str, str], AgentDeps], None]) -> None:
         """Fill ``deps.ext`` from the forwarded job fields, before a run."""
+        _require_sync(fn, "deps extender")
         self._deps_extenders.append(fn)
 
     # -- Group 7: reply post-processors -------------------------------------
     def reply_postprocessor(self, fn: Callable[[ReplyDraft], Awaitable[ReplyDraft]]) -> None:
+        _require_async(fn, "reply postprocessor")
         self._reply_postprocessors.append(fn)
 
     # -- Group 8: worker, broadcasts, scheduled sends, data lifecycle -------
@@ -359,13 +393,16 @@ class Registry:
         enabled: Callable[[], bool] | None = None,
         critical: bool = True,
     ) -> None:
+        _require_async(factory, f"worker task {name}")
         self._worker_tasks.append((name, factory, enabled or (lambda: True), critical))
 
     def worker_startup(self, fn: Callable[[Redis], Awaitable[None]]) -> None:
+        _require_async(fn, "worker startup hook")
         self._worker_startups.append(fn)
 
     def broadcast_filter(self, fn: Callable[[Any, Any], bool]) -> None:
         """AND into the whitelist check at broadcast plan and send time."""
+        _require_sync(fn, "broadcast filter")
         self._broadcast_filters.append(fn)
 
     def broadcast_observer(self, obs: BroadcastObserver) -> None:
@@ -382,20 +419,26 @@ class Registry:
         tick: Callable[[], Awaitable[None]],
         timeout: float,
     ) -> None:
+        _require_async(prepare, f"system send {key} prepare")
+        _require_async(tick, f"system send {key} tick")
         self._system_sends[key] = SystemSend(prepare=prepare, tick=tick, timeout=timeout)
 
     def scheduled_send_text_check(self, fn: Callable[[str], list[str]]) -> None:
+        _require_sync(fn, "scheduled send text check")
         self._scheduled_send_text_checks.append(fn)
 
     def weekly_recap_summary(self, fn: Callable[[Any], Any]) -> None:
+        _require_sync(fn, "weekly recap summary")
         self._weekly_recap_summaries.append(fn)
 
     def on_user_merge(self, fn: Callable[[Any, Any, Any], None]) -> None:
         """Run inside /link, autolink and web merge, before the orphan is deleted."""
+        _require_sync(fn, "on_user_merge hook")
         self._on_user_merge.append(fn)
 
     def on_user_clean(self, fn: Callable[[Any, Any, str], None]) -> None:
         """Run inside the /clean levels and clean_user_data."""
+        _require_sync(fn, "on_user_clean hook")
         self._on_user_clean.append(fn)
 
     # -- introspection used by self_check / call sites ----------------------
