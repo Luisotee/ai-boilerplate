@@ -415,7 +415,9 @@ async def process_chat_job_direct(
             )
             for postprocess in reply_postprocessors():
                 try:
-                    draft = await postprocess(draft)
+                    # Hand it a copy: a plugin that mutates the draft and then
+                    # raises must not leave partial edits in the one we keep.
+                    draft = await postprocess(dataclasses.replace(draft, media=list(draft.media)))
                 except Exception:
                     # A failing plugin must never lose the reply: log it and keep
                     # the draft from before it ran.

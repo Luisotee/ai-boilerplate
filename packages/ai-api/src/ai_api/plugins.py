@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
+import logging
 import sys
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -39,6 +40,15 @@ if TYPE_CHECKING:
     from .reply_media import JobMediaItem
     from .runtime_config import SettingSpec
     from .schemas import ChatRequest
+
+logger = logging.getLogger(__name__)
+
+#: Env state as it was before any ``Registry.defaults()`` ran. Pydantic's
+#: ``__setattr__`` adds a key to ``model_fields_set`` and changes its value, so
+#: without these snapshots a second plugin setting the same key would look like
+#: an operator override.
+_ENV_VALUES_AT_STARTUP: dict[str, Any] | None = None
+_ENV_OVERRIDES_AT_STARTUP: frozenset[str] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -260,18 +270,29 @@ class Registry:
 
         from .config import Settings, settings
 
-        def env_overrides(key: str) -> bool:
-            if key not in settings.model_fields_set:
-                return False
-            core_default = Settings.model_fields[key].default
-            if core_default is PydanticUndefined:
-                return True
-            return getattr(settings, key) != core_default
+        global _ENV_VALUES_AT_STARTUP, _ENV_OVERRIDES_AT_STARTUP
+        if _ENV_VALUES_AT_STARTUP is None or _ENV_OVERRIDES_AT_STARTUP is None:
+            env_values = {key: getattr(settings, key) for key in settings.model_fields_set}
+            overrides = frozenset(
+                key
+                for key, value in env_values.items()
+                if (
+                    Settings.model_fields[key].default is PydanticUndefined
+                    or value != Settings.model_fields[key].default
+                )
+            )
+            _ENV_VALUES_AT_STARTUP, _ENV_OVERRIDES_AT_STARTUP = env_values, overrides
+        env_values = _ENV_VALUES_AT_STARTUP
 
-        changed = {k: v for k, v in values.items() if not env_overrides(k)}
+        changed = {k: v for k, v in values.items() if k not in _ENV_OVERRIDES_AT_STARTUP}
         if not changed:
             return
         for key, value in changed.items():
+            if env_values.get(key) not in (None, ""):
+                logger.info(
+                    "Plugin default for %s overrides an env value that equals the core default",
+                    key,
+                )
             setattr(settings, key, value)
         Settings.model_validate(settings.model_dump())
 

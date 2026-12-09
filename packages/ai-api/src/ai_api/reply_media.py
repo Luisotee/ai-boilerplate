@@ -118,8 +118,10 @@ def history_lines_for(media: list[JobMediaItem]) -> list[str]:
     """
     lines: list[str] = []
     for item in media:
-        caption = item["caption"]
-        url = item["url"]
+        # A plugin may hand back a plain dict; tolerate a missing key rather
+        # than fail the reply after the post-processor loop.
+        caption = item.get("caption") or ""
+        url = item.get("url") or ""
         if url:
             lines.append(f"![{caption.replace(']', '')}]({url})")
         elif caption:
