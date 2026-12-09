@@ -214,7 +214,7 @@ export async function handleTextMessage(
 
     // --- Text delivered; a TTS failure must not skip the images or send ❌ ---
     try {
-      if (response && !partial) {
+      if (!partial && response.trim()) {
         const prefs = await getUserPreferences(whatsappJid);
         if (prefs?.tts_enabled) {
           logger.info({ whatsappJid }, 'TTS enabled, generating voice message');

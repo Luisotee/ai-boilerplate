@@ -29,6 +29,11 @@ export function hasValidMetricsKey(
   if (hasValidApiKey(headers['x-api-key'], expected)) return true;
   const auth = headers.authorization;
   if (typeof auth !== 'string') return false;
-  const [scheme, token] = auth.split(' ', 2);
-  return scheme?.toLowerCase() === 'bearer' && hasValidApiKey(token, expected);
+  // Split on the first space only: `split(' ', 2)` would silently drop a
+  // third segment and accept a malformed `Bearer <key> <junk>` header.
+  const space = auth.indexOf(' ');
+  if (space === -1) return false;
+  const scheme = auth.slice(0, space);
+  const token = auth.slice(space + 1);
+  return scheme.toLowerCase() === 'bearer' && hasValidApiKey(token, expected);
 }
