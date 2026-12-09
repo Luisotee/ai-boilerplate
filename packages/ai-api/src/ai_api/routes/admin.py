@@ -57,6 +57,7 @@ from ..runtime_config import (
     coerce_value,
     display_value,
     runtime_config,
+    source_value,
 )
 from ..schemas import (
     EffectivePromptResponse,
@@ -333,7 +334,7 @@ def _settings_payload(db: Session, processes: list[dict] | None = None) -> Setti
     overrides = get_setting_overrides(db)  # key -> JSON string
     items: list[SettingItem] = []
     for spec in REGISTRY:
-        default = getattr(settings, spec.key)
+        default = source_value(spec.key)
         has_override = spec.hot and spec.key in overrides
         if has_override:
             try:
@@ -612,7 +613,7 @@ def _check_delay_revert(key: str) -> None:
     pair = ("broadcast_min_delay_seconds", "broadcast_max_delay_seconds")
     if key not in pair:
         return
-    effective = {k: getattr(settings, k) if k == key else runtime_config.get(k) for k in pair}
+    effective = {k: source_value(k) if k == key else runtime_config.get(k) for k in pair}
     if effective[pair[0]] > effective[pair[1]]:
         raise HTTPException(
             status_code=400,

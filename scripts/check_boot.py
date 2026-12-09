@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +30,37 @@ print("ok")
 """
 
 
+def lock_versions(path: Path) -> dict[str, set[str]]:
+    """Package name -> every version pinned for it in a uv.lock."""
+    with path.open("rb") as fh:
+        data = tomllib.load(fh)
+    versions: dict[str, set[str]] = {}
+    for pkg in data.get("package", []):
+        name, version = pkg.get("name"), pkg.get("version")
+        if name and version:
+            versions.setdefault(name, set()).add(version)
+    return versions
+
+
+def lock_drift(bot: Path, core: dict[str, set[str]]) -> list[str]:
+    """Core-locked packages whose versions differ (or are absent) in the bot's lock."""
+    lock = bot / "uv.lock"
+    if not lock.is_file():
+        return [f"bot {bot.name} has no uv.lock: seed it with `cp packages/ai-api/uv.lock {lock.parent}/` then `uv lock --project {lock.parent}`"]
+    theirs = lock_versions(lock)
+    drift = []
+    for name, versions in sorted(core.items()):
+        if name == "ai-api":
+            continue
+        if name not in theirs:
+            drift.append(f"bot {bot.name}: lock is missing core package {name}")
+        elif theirs[name] != versions:
+            drift.append(
+                f"bot {bot.name}: {name} is {sorted(theirs[name])} but core locks {sorted(versions)}"
+            )
+    return drift
+
+
 def targets():
     yield ROOT / "packages" / "ai-api", ""
     bots = ROOT / "bots"
@@ -44,9 +76,17 @@ def main() -> int:
         AI_API_KEY="check-boot",
         WHATSAPP_API_KEY="check-boot",
         GEMINI_API_KEY="check-boot",
-        DATABASE_URL="sqlite:///check_boot.db",
+        DATABASE_URL="postgresql://check_boot:check_boot@127.0.0.1:5432/check_boot",
     )
     failed = 0
+    core_lock = lock_versions(ROOT / "packages" / "ai-api" / "uv.lock")
+    for bot_dir in (ROOT / "bots").glob("*"):
+        if not bot_dir.is_dir():
+            continue
+        drift = lock_drift(bot_dir, core_lock)
+        if drift:
+            failed += 1
+            print("FAIL bot lock\n" + "\n".join(drift) + "\n", file=sys.stderr)
     for project, bot in targets():
         env = dict(base_env)
         if bot:

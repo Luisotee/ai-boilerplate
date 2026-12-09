@@ -408,6 +408,7 @@ async def chat_completions(
     try:
         reply = None
         job_id = None
+        flagged = False
         # Plugin chat interceptors: `before_commands` may rewrite the message or
         # answer on its own (e.g. a natural-language login).
         turn = ChatTurn(
@@ -428,10 +429,13 @@ async def chat_completions(
                 response = await fn(turn)
                 if response is not None:
                     reply = response.response
+                    flagged = response.contained_credentials or turn.contained_credentials
                     break
         if reply is None:
             reply = await _command_reply(db, user, turn.message)
-            if reply is None:
+            if reply is not None:
+                flagged = turn.contained_credentials
+            else:
                 job_id = await enqueue_text_job(db, user, turn.message, client_id=WEB_CLIENT_ID)
     except OpenAIError:
         raise
@@ -451,12 +455,17 @@ async def chat_completions(
                 completion_id, created, job_id=job_id, text=reply, include_usage=include_usage
             ),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                **({"X-Contained-Credentials": "true"} if flagged else {}),
+            },
         )
 
     if reply is None:
         reply = await _wait_for_reply(request, job_id)
-    return _completion(completion_id, created, reply)
+    headers = {"X-Contained-Credentials": "true"} if flagged else None
+    return JSONResponse(content=_completion(completion_id, created, reply), headers=headers)
 
 
 @router.get("/models")

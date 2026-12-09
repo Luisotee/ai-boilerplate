@@ -48,6 +48,9 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     response: str
+    contained_credentials: bool = Field(
+        False, description="The reply holds a one-time credential; mask it in the UI"
+    )
 
 
 class SaveMessageRequest(BaseModel):

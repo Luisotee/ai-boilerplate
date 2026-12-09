@@ -514,6 +514,9 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
         )
         _record_client(db, user, chat_request.client_id)
 
+        # Plugin redactors scrub the text before it is embedded, saved or queued.
+        content = apply_redactors(content)
+
         # Generate embedding for user message
         user_embedding = None
         embedding_service = create_embedding_service(settings.gemini_api_key)
@@ -527,8 +530,7 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
             except Exception as e:
                 logger.error(f"Embedding generation error (continuing anyway): {str(e)}")
 
-        # Save user message immediately (plugin redactors scrub it first)
-        content = apply_redactors(content)
+        # Save user message immediately (already redacted above)
         user_msg = save_message(
             db,
             chat_request.whatsapp_jid,
@@ -567,7 +569,7 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                 "job_id": job_id,
                 "user_id": str(user.id),
                 "whatsapp_jid": chat_request.whatsapp_jid,
-                "message": chat_request.message,  # Original message/caption for AI processing
+                "message": apply_redactors(chat_request.message),  # Redacted message for AI
                 "conversation_type": chat_request.conversation_type,
                 "user_message_id": str(user_msg.id),
             }
@@ -848,7 +850,12 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
         for fn, _keys in interceptors("before_commands"):
             response = await fn(turn)
             if response is not None:
-                return ChatResponse(response=response.response)
+                return ChatResponse(
+                    response=response.response,
+                    contained_credentials=(
+                        response.contained_credentials or turn.contained_credentials
+                    ),
+                )
     if turn.message != chat_request.message:
         chat_request = chat_request.model_copy(update={"message": turn.message})
         turn.request = chat_request
@@ -918,7 +925,12 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
             for fn, _keys in interceptors("after_save"):
                 response = await fn(turn)
                 if response is not None:
-                    return ChatResponse(response=response.response)
+                    return ChatResponse(
+                        response=response.response,
+                        contained_credentials=(
+                            response.contained_credentials or turn.contained_credentials
+                        ),
+                    )
 
         # Initialize embedding service following Pydantic AI best practices
         embedding_service = create_embedding_service(settings.gemini_api_key)
@@ -988,7 +1000,7 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
             tool_calls=saved_tool_calls,
         )
 
-        return ChatResponse(response=ai_response)
+        return ChatResponse(response=ai_response, contained_credentials=turn.contained_credentials)
 
     except (*MODEL_ERRORS, UsageLimitExceeded) as e:
         # Same classification as streams/processor.py: the model chain failed

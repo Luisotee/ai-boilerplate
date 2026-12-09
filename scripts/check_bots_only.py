@@ -43,10 +43,9 @@ def staged_paths() -> list[str]:
 
 
 def merge_head() -> str | None:
-    head = ROOT / ".git" / "MERGE_HEAD"
-    if head.is_file():
-        return head.read_text().strip()
-    return None
+    # ``git rev-parse`` also works in a worktree, where ``.git`` is a file.
+    head = git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip()
+    return head or None
 
 
 def check_merge(staged: list[str], merge_commit: str) -> int:
