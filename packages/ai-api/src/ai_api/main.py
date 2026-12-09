@@ -4,6 +4,10 @@ from .instrument import setup_instrumentation  # isort: skip
 
 setup_instrumentation("ai-api")
 
+from .monitoring import init_sentry  # isort: skip
+
+init_sentry("api")
+
 # Load the bot plugin before anything imports the agent, so its routers,
 # commands, settings and prompt sections are in place when the app is built.
 # No-op when BOT is empty (the core runs standalone).
@@ -29,6 +33,7 @@ from .config import settings
 from .database import SessionLocal, custom_legacy_prompt_rows, init_db
 from .deps import limiter
 from .logger import logger
+from .metrics import MetricsMiddleware
 from .process_heartbeat import run_heartbeat
 from .queue.connection import close_arq_redis, get_arq_redis
 from .routes import (
@@ -41,6 +46,7 @@ from .routes import (
     health_router,
     knowledge_base_router,
     message_events_router,
+    metrics_router,
     openai_router,
     preferences_router,
     scheduled_sends_router,
@@ -262,6 +268,11 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         api_key = request.headers.get("x-api-key")
+        # Prometheus scrapers send a Bearer token; accept either on /metrics.
+        if path == "/metrics" and settings.metrics_enabled:
+            authorization = request.headers.get("authorization", "")
+            if authorization.lower().startswith("bearer "):
+                api_key = api_key or authorization[7:].strip()
         # Compare bytes: compare_digest raises TypeError on a non-ASCII str, which
         # would turn a junk header into a 500 instead of a 401.
         if not api_key or not hmac.compare_digest(
@@ -275,6 +286,8 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
 
 
 app.add_middleware(APIKeyMiddleware)
+if settings.metrics_enabled:
+    app.add_middleware(MetricsMiddleware)
 
 # CORS — added after APIKeyMiddleware so it runs first (Starlette LIFO order)
 # This ensures preflight OPTIONS requests are handled before auth rejects them
@@ -317,6 +330,8 @@ app.include_router(bug_reports_router)
 app.include_router(scheduled_sends_router)
 app.include_router(scheduled_tasks_router)
 app.include_router(openai_router)
+if settings.metrics_enabled:
+    app.include_router(metrics_router)
 
 # Plugin routers, after the core ones (the plugin may shadow nothing; a new
 # prefix is safe). Their auth-exempt prefixes were added above.

@@ -12,6 +12,7 @@ from .contact import router as contact_router
 from .health import router as health_router
 from .knowledge_base import router as knowledge_base_router
 from .message_events import router as message_events_router
+from .metrics import router as metrics_router
 from .openai_compat import router as openai_router
 from .preferences import router as preferences_router
 from .scheduled_sends import router as scheduled_sends_router
@@ -28,6 +29,7 @@ __all__ = [
     "health_router",
     "knowledge_base_router",
     "message_events_router",
+    "metrics_router",
     "openai_router",
     "preferences_router",
     "scheduled_sends_router",

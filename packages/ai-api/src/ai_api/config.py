@@ -329,6 +329,13 @@ class Settings(BaseSettings):
     logfire_token: str | None = None
     logfire_environment: str = "development"
 
+    # Observability — Sentry is opt-in via its DSN; Prometheus /metrics is off by
+    # default. Both are read once at startup, so changing them needs a restart.
+    sentry_dsn_python: str | None = None
+    sentry_environment: str = "production"
+    sentry_traces_sample_rate: float = Field(0.0, ge=0.0, le=1.0)
+    metrics_enabled: bool = False
+
     model_config = SettingsConfigDict(
         env_file=get_env_files(),
         env_file_encoding="utf-8",
