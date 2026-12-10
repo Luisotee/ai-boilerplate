@@ -1,23 +1,32 @@
 version: 2
 
+# Weekly version updates, grouped so each ecosystem opens a few PRs instead of
+# one per dependency. Majors are deliberately left out of the groups so they
+# arrive as individual PRs and get reviewed on their own.
 updates:
+  # pnpm workspace root; covers the three TypeScript packages.
   - package-ecosystem: npm
     directory: "/"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
     groups:
       npm-minor-patch:
         patterns: ["*"]
         update-types: [minor, patch]
 
+  # ai-api holds pyproject.toml and uv.lock.
   - package-ecosystem: uv
     directory: "/packages/ai-api"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
     groups:
-      python-minor-patch:
+      uv-minor-patch:
         patterns: ["*"]
         update-types: [minor, patch]
 
@@ -25,8 +34,34 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
     groups:
       actions-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # Each package has its own Dockerfile; one entry over all of them keeps the
+  # base-image bumps in a single grouped PR.
+  - package-ecosystem: docker
+    directories:
+      - "/packages/ai-api"
+      - "/packages/whatsapp-client"
+      - "/packages/whatsapp-cloud"
+      - "/packages/telegram-client"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    groups:
+      docker-minor-patch:
+        # Keep the Python runtime image out of the grouped bump: Dependabot
+        # reads "python:3.11-*" as semver, so 3.11 -> 3.12 is a "minor" and
+        # would otherwise ride along with the node patches, changing the
+        # interpreter without CI noticing (CI pins Python 3.11). It arrives as
+        # its own PR instead, for a deliberate review.
+        exclude-patterns: ["python*"]
         patterns: ["*"]
         update-types: [minor, patch]

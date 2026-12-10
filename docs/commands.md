@@ -67,6 +67,10 @@ API docs, only with `API_DOCS_ENABLED=true` in `.env` (off by default: they need
 - **Python** (`packages/ai-api`): `uv sync --frozen --no-install-project` (no `docling` extra), then `ruff check` and `ruff format --check`.
 - **Security** (blocking): `gitleaks git` over the commits of the change (downloads the arch-specific release binary, no licence needed), `pnpm audit --audit-level high --prod` and `pip-audit` over `uv export`. Both audits find nothing at or above their thresholds.
 
-`.github/workflows/codeql.yml` runs CodeQL for `javascript-typescript` and `python`, and skips itself on private repositories (code scanning is not free there). `.github/dependabot.yml` opens weekly npm, uv and GitHub Actions updates, grouping minor/patch bumps.
+`.github/workflows/codeql.yml` runs CodeQL for `javascript-typescript` and `python`, and skips itself on private repositories (code scanning is not free there).
+
+`.github/dependabot.yml` opens weekly version updates for npm (the pnpm workspace root), uv (`packages/ai-api`), GitHub Actions, and Docker (the four package `Dockerfile`s). Minor and patch bumps are grouped per ecosystem to keep the PR count low; majors stay as individual PRs. A 7-day `cooldown` holds off brand-new releases (version updates only; security updates are unaffected). Actions are pinned to full commit SHAs with a version comment so Dependabot can bump them in place.
+
+Repo security settings that are expected to be on: Dependabot alerts and security updates, secret scanning with push protection, and private vulnerability reporting (see `SECURITY.md`).
 
 **`CI_RUNS_ON`**: every job takes its runner from the repository variable `CI_RUNS_ON`, defaulting to `ubuntu-latest`. Set it to a JSON value such as `["self-hosted","linux","arm64"]` to run on your own runner instead. The value must be valid JSON; leave it unset on the public repo. Steps avoid `sudo` and `apt`, and gitleaks picks its binary by `runner.arch`.
