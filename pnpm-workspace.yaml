@@ -1,10 +1,11 @@
 packages:
   - 'packages/*'
 
-# Transitive packages Baileys pins to versions with published advisories (ws memory
-# exhaustion, music-metadata parser crashes, sharp/libvips CVEs). Same major, so
-# the pin is only lifted to a patched release; drop an entry once Baileys catches
-# up (sharp is a wildcard optional peer).
+# Transitive packages with published advisories, pinned to a patched release.
+# ws, music-metadata and sharp come from Baileys (sharp is a wildcard optional
+# peer, and 0.34 -> 0.35 is a new minor line for 0.x). ajv, yaml and protobufjs
+# are scoped to the parent that needs the bump, so other consumers (ESLint's
+# ajv 6) keep their version. Drop an entry once its parent catches up.
 overrides:
   ws: '>=8.23.0 <9'
   music-metadata: '>=11.16.0 <12'

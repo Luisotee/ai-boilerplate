@@ -448,8 +448,17 @@ def register_trailing_hooks() -> None:
         INSTRUCTION_HOOKS.remove(hook)
         INSTRUCTION_HOOKS.append(hook)
     # pydantic-ai keeps registered instructions in agent._instructions; reorder
-    # the same function there so the real request matches the view above.
+    # the same function there so the real request matches the view above. In 2.x
+    # each entry is a SourcedInstruction wrapping the function (.instruction).
     instructions = getattr(agent, "_instructions", None)
-    if instructions is not None and inject_core_memory in instructions:
-        instructions.remove(inject_core_memory)
-        instructions.append(inject_core_memory)
+    if instructions:
+        index = next(
+            (
+                i
+                for i, entry in enumerate(instructions)
+                if getattr(entry, "instruction", entry) is inject_core_memory
+            ),
+            None,
+        )
+        if index is not None and index != len(instructions) - 1:
+            instructions.append(instructions.pop(index))
