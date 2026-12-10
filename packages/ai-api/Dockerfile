@@ -1,5 +1,5 @@
 # Stage 1: Build dependencies
-FROM python:3.11-slim-trixie AS builder
+FROM python:3.13-slim-trixie AS builder
 
 # Install uv
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
@@ -41,7 +41,7 @@ RUN if [ "$BOT" != "" ]; then \
     fi
 
 # Stage 2: Runtime
-FROM python:3.11-slim-trixie AS runtime
+FROM python:3.13-slim-trixie AS runtime
 
 # Re-declare the build arg so the runtime stage can reference it.
 ARG INSTALL_DOCLING=false
