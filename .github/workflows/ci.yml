@@ -132,9 +132,6 @@ jobs:
           node-version: "22"
 
       - name: Audit npm dependencies
-        # Non-blocking: main already has high advisories (sharp via Baileys,
-        # @fastify/static via @fastify/swagger-ui). See docs/commands.md.
-        continue-on-error: true
         run: pnpm audit --audit-level high --prod
 
       - name: Install uv
@@ -143,8 +140,6 @@ jobs:
           enable-cache: true
 
       - name: Audit Python dependencies
-        # Non-blocking: main already has known advisories. See docs/commands.md.
-        continue-on-error: true
         working-directory: packages/ai-api
         run: |
           uv export --frozen --no-emit-project --format requirements-txt -o "${RUNNER_TEMP}/ai-api-requirements.txt"

@@ -61,11 +61,11 @@ API docs, only with `API_DOCS_ENABLED=true` in `.env` (off by default: they need
 
 ## CI (GitHub Actions)
 
-`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`. It only lints, checks formatting and compiles; it never runs the pytest/vitest suites.
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`. It lints, checks formatting and compiles; it never runs the pytest/vitest suites.
 
 - **TypeScript**: `pnpm install --frozen-lockfile`, ESLint, Prettier `--check`, then `pnpm -r build` (tsc) in the three TS packages.
 - **Python** (`packages/ai-api`): `uv sync --frozen --no-install-project` (no `docling` extra), then `ruff check` and `ruff format --check`.
-- **Security**: `gitleaks git` over the commits of the change (downloads the arch-specific release binary, no licence needed), `pnpm audit --audit-level high --prod` and `pip-audit` over `uv export`. Both audits are `continue-on-error` because `main` already carries high advisories (`sharp` via Baileys, `@fastify/static` via `@fastify/swagger-ui`, plus the Python set); fix them in their own PR.
+- **Security** (blocking): `gitleaks git` over the commits of the change (downloads the arch-specific release binary, no licence needed), `pnpm audit --audit-level high --prod` and `pip-audit` over `uv export`. Both audits find nothing at or above their thresholds.
 
 `.github/workflows/codeql.yml` runs CodeQL for `javascript-typescript` and `python`, and skips itself on private repositories (code scanning is not free there). `.github/dependabot.yml` opens weekly npm, uv and GitHub Actions updates, grouping minor/patch bumps.
 

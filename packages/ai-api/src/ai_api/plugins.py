@@ -382,7 +382,7 @@ class Registry:
         SCHEDULED_SEND_RUN_TOOLS.update(names)
 
     def tool_filter(self, fn: Callable[[Any, Any], Awaitable[Any]]) -> None:
-        """Chain a prepare_tools filter (after the built-in scheduled-run filter)."""
+        """Chain a tool-filter capability (after the built-in scheduled-run filter)."""
         _require_async(fn, "tool filter")
         from .agent.core import add_tool_filter
 
