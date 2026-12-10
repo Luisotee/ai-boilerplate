@@ -368,4 +368,4 @@ See `.env.example` for the full configuration and [docs/api-keys.md](docs/api-ke
 
 ## License
 
-MIT
+[MIT](LICENSE)
