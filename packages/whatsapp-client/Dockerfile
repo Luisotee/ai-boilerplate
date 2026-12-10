@@ -2,7 +2,7 @@
 # Build context is the repo root (pnpm workspace + lockfile); see docker-compose.yml.
 
 # ---------- Stage 1: compile TypeScript ----------
-FROM node:22-alpine AS builder
+FROM node:25-alpine AS builder
 
 RUN corepack enable && corepack prepare pnpm@10.14.0 --activate
 
@@ -23,7 +23,7 @@ RUN pnpm --filter whatsapp-client build \
     && node --check /app/packages/whatsapp-client/dist/instrument.js
 
 # ---------- Stage 2: runtime ----------
-FROM node:22-alpine
+FROM node:25-alpine
 
 RUN corepack enable && corepack prepare pnpm@10.14.0 --activate
 
