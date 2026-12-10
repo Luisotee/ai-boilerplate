@@ -2,9 +2,14 @@ packages:
   - 'packages/*'
 
 # Transitive packages Baileys pins to versions with published advisories (ws memory
-# exhaustion, music-metadata parser crashes). Same major, so the pin is only
-# lifted to a patched release; drop an entry once Baileys catches up.
+# exhaustion, music-metadata parser crashes, sharp/libvips CVEs). Same major, so
+# the pin is only lifted to a patched release; drop an entry once Baileys catches
+# up (sharp is a wildcard optional peer).
 overrides:
   ws: '>=8.23.0 <9'
   music-metadata: '>=11.16.0 <12'
   fast-copy: '>=3.1.0 <4'
+  sharp: '>=0.35.5 <0.36'
+  '@fastify/ajv-compiler>ajv': '>=8.18.0 <9'
+  '@fastify/swagger>yaml': '>=2.8.3 <3'
+  '@whiskeysockets/baileys>protobufjs': '>=7.6.6 <8'

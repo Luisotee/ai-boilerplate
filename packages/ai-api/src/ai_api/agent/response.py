@@ -85,7 +85,7 @@ async def get_ai_response(
     # ("Let me check...") and then calls a tool, so the user got only the
     # preamble. run_stream_events runs every tool call; only the final output is sent.
     # Model requests are still streamed, so GuardedModel's first-chunk timeout holds.
-    async for event in agent.run_stream_events(
+    async with agent.run_stream_events(
         prompt,
         message_history=message_history,
         deps=agent_deps,
@@ -93,27 +93,28 @@ async def get_ai_response(
         # A model stuck calling tools stops here (UsageLimitExceeded) instead of
         # at Pydantic AI's default of 50 requests.
         usage_limits=UsageLimits(request_limit=settings.agent_request_limit),
-    ):
-        # Capture the real tool output here, before tool_trace applies its
-        # privacy filtering (write results become CALL_MADE). A plugin checks
-        # the reply against this list, since models invent tool results.
-        if (
-            agent_deps is not None
-            and isinstance(event, FunctionToolResultEvent)
-            and isinstance(event.result, ToolReturnPart)
-        ):
-            agent_deps.tool_returns.append(
-                (event.result.tool_name, event.result.model_response_str())
-            )
-        if isinstance(event, AgentRunResultEvent):
-            # History lines start with a stamp; a model that copies one must
-            # not show it. Here, not in the sanitiser: the web surface (/v1)
-            # skips that, and this covers every caller.
-            full_response = strip_leading_stamp(event.result.output)
-            usage = event.result.usage()
-            if agent_deps is not None:
-                agent_deps.tool_trace = _tool_trace(event.result)
-            yield full_response
+    ) as events:
+        async for event in events:
+            # Capture the real tool output here, before tool_trace applies its
+            # privacy filtering (write results become CALL_MADE). A plugin checks
+            # the reply against this list, since models invent tool results.
+            if (
+                agent_deps is not None
+                and isinstance(event, FunctionToolResultEvent)
+                and isinstance(event.part, ToolReturnPart)
+            ):
+                agent_deps.tool_returns.append(
+                    (event.part.tool_name, event.part.model_response_str())
+                )
+            if isinstance(event, AgentRunResultEvent):
+                # History lines start with a stamp; a model that copies one must
+                # not show it. Here, not in the sanitiser: the web surface (/v1)
+                # skips that, and this covers every caller.
+                full_response = strip_leading_stamp(event.result.output)
+                usage = event.result.usage
+                if agent_deps is not None:
+                    agent_deps.tool_trace = _tool_trace(event.result)
+                yield full_response
 
     if isinstance(usage, RunUsage):
         try:

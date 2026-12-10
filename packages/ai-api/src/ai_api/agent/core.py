@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 from pydantic_ai import Agent, RunContext, ToolDefinition
+from pydantic_ai.capabilities import PrepareTools
 from pydantic_ai.models import Model
 from sqlalchemy.orm import Session
 
@@ -117,7 +118,7 @@ SCHEDULED_RUN_TOOLS: set[str] = {
 #: run does not (or vice versa). Mutable so a plugin adds its own.
 SCHEDULED_SEND_RUN_TOOLS: set[str] = set(SCHEDULED_RUN_TOOLS)
 
-#: Extra agent-wide ``prepare_tools`` filters a plugin registers (``reg.tool_filter``).
+#: Extra agent-wide ``PrepareTools`` filters a plugin registers (``reg.tool_filter``).
 #: Each takes ``(ctx, tool_defs)`` and returns the defs it allows. Run after the
 #: built-in scheduled-run filter, so they only narrow what is still visible.
 TOOL_FILTERS: list[
@@ -128,14 +129,14 @@ TOOL_FILTERS: list[
 def add_tool_filter(
     fn: Callable[["RunContext[AgentDeps]", list[ToolDefinition]], Awaitable[list[ToolDefinition]]],
 ) -> None:
-    """Register a plugin prepare_tools filter (applied after the core filter)."""
+    """Register a plugin tool filter (applied after the core filter)."""
     TOOL_FILTERS.append(fn)
 
 
 async def scheduled_run_tools(
     ctx: RunContext["AgentDeps"], tool_defs: list[ToolDefinition]
 ) -> list[ToolDefinition]:
-    """Agent-wide ``prepare_tools``: narrow tools for scheduled runs, then let plugins narrow.
+    """Agent-wide ``PrepareTools`` filter: narrow tools for scheduled runs, then let plugins narrow.
 
     A scheduled-send run keeps only SCHEDULED_SEND_RUN_TOOLS, a scheduled task run
     only SCHEDULED_RUN_TOOLS; ordinary chat runs get every tool. Runs after each
@@ -164,7 +165,7 @@ async def scheduled_run_tools(
 agent = Agent(
     model=build_model(settings.deepseek_model, settings.gemini_model),
     deps_type=AgentDeps,
-    prepare_tools=scheduled_run_tools,
+    capabilities=[PrepareTools(scheduled_run_tools)],
     retries=3,  # Increase from default 1 to handle occasional malformed model responses
 )
 

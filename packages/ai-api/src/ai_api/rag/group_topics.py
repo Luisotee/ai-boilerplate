@@ -377,13 +377,14 @@ async def summarise_block(block: Block) -> list[Topic]:
 
     output: list[Topic] | None = None
     async with asyncio.timeout(SUMMARY_TIMEOUT_SECONDS):
-        async for event in topic_agent.run_stream_events(
+        async with topic_agent.run_stream_events(
             render_block(block),
             model=build_runtime_model(),
             usage_limits=UsageLimits(request_limit=4),
-        ):
-            if isinstance(event, AgentRunResultEvent):
-                output = event.result.output
+        ) as events:
+            async for event in events:
+                if isinstance(event, AgentRunResultEvent):
+                    output = event.result.output
     topics = [
         Topic(subject=t.subject.strip()[:200], summary=t.summary.strip())
         for t in output or []

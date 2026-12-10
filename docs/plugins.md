@@ -106,7 +106,7 @@ reg.edit_guard(fn: Callable[[str], bool])  # True = refuse this edit
 
 - `reg.tools(module)`: the module uses `@agent.tool` from `ai_api.agent.core`.
 - `reg.scheduled_run_tools(*names)`, `reg.scheduled_send_run_tools(*names)`.
-- `reg.tool_filter(fn(ctx, tool_defs) -> tool_defs)`: chained in the agent's `prepare_tools`.
+- `reg.tool_filter(fn(ctx, tool_defs) -> tool_defs)`: chained in the agent's `PrepareTools` capability (pydantic-ai 2.x; was `prepare_tools`).
 - `reg.trace_tools(result=(), read=(), write_result=())`.
 - `reg.prompt_section(PromptSection, *, after=None)`: replaces by key (body and title), otherwise inserts after `after` (default: before `operator`). `reg.drop_prompt_section(key)`.
 - Instruction hooks use `@instruction_hook(title)` in a plugin module. `reg.hook_helpers(module)`.
