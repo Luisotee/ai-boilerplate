@@ -178,9 +178,12 @@ Command: `uv run --locked --project bots/<name>` (or `packages/ai-api` for core)
 It also fails when a bot's `uv.lock` pins a core-locked package at a different version than `packages/ai-api/uv.lock` (or omits it), so a bot never silently resolves a second copy of a core dependency. Seed a new bot's lock from core's: `cp packages/ai-api/uv.lock bots/<name>/` then `uv lock --project bots/<name>`.
 
 **Upstream sync in terrakrya/bots**, in one commit:
-1. `git merge upstream/main`
-2. `cp packages/ai-api/uv.lock bots/<name>/ && uv lock --project bots/<name>` for each bot
-3. `pnpm check:boot`
+1. Once per clone, enable the `ours` merge driver: `git config merge.ours.driver true`. `.gitattributes` lists `.github/dependabot.yml merge=ours`, and that driver must be configured before the merge.
+2. `git merge upstream/main`
+3. `cp packages/ai-api/uv.lock bots/<name>/ && uv lock --project bots/<name>` for each bot
+4. `pnpm check:boot`
+
+`terrakrya/bots` keeps its own `.github/dependabot.yml` (inert, so Dependabot never opens core-dependency PRs there). The `.gitattributes` line `.github/dependabot.yml merge=ours` keeps that file through the merge, so `git merge upstream/main` never overwrites it with core's.
 
 `docs/plugins.md` states this.
 
