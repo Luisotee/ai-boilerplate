@@ -69,4 +69,4 @@ API docs, only with `API_DOCS_ENABLED=true` in `.env` (off by default: they need
 
 `.github/workflows/codeql.yml` runs CodeQL for `javascript-typescript` and `python`, and skips itself on private repositories (code scanning is not free there). `.github/dependabot.yml` opens weekly npm, uv and GitHub Actions updates, grouping minor/patch bumps.
 
-**`CI_RUNS_ON`**: every job takes its runner from the repository variable `CI_RUNS_ON`, defaulting to `ubuntu-latest`. The private org mirror sets it to a JSON value such as `["self-hosted","linux","arm64"]` to use its own ARM64 runner (hosted runners have a $0 budget there). The value must be valid JSON; leave it unset on the public repo. Steps avoid `sudo` and `apt`, and gitleaks picks its binary by `runner.arch`.
+**`CI_RUNS_ON`**: every job takes its runner from the repository variable `CI_RUNS_ON`, defaulting to `ubuntu-latest`. Set it to a JSON value such as `["self-hosted","linux","arm64"]` to run on your own runner instead. The value must be valid JSON; leave it unset on the public repo. Steps avoid `sudo` and `apt`, and gitleaks picks its binary by `runner.arch`.
