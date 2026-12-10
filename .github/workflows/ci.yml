@@ -120,8 +120,9 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
+          # No pnpm cache here: this job never installs, and a cache of a
+          # missing store path fails the job's post-run step.
           node-version: "24"
-          cache: pnpm
 
       - name: Audit npm dependencies
         # Non-blocking: main already has high advisories (sharp via Baileys,
