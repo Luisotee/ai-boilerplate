@@ -190,6 +190,8 @@ def _backfill_reports(db, *, dry_run: bool, limit: int = 0) -> tuple[int, int, i
         if not rows:
             break
         for report_id, error_detail, context, row_ts in rows:
+            if limit and reports_scanned >= limit:
+                break
             last_ts, last_id = row_ts, report_id
             reports_scanned += 1
             changed = False
@@ -207,6 +209,7 @@ def _backfill_reports(db, *, dry_run: bool, limit: int = 0) -> tuple[int, int, i
                     )
                     if res.rowcount != 1:
                         skipped += 1
+                        reports_changed += 1
                         logger.warning(
                             "backfill: bug report %s changed concurrently, skipping",
                             report_id,
@@ -235,6 +238,7 @@ def _backfill_reports(db, *, dry_run: bool, limit: int = 0) -> tuple[int, int, i
                         )
                         if res.rowcount != 1:
                             skipped += 1
+                            reports_changed += 1
                             logger.warning(
                                 "backfill: bug report %s changed concurrently, skipping",
                                 report_id,
