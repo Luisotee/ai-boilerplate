@@ -18,13 +18,19 @@ and indexes are unchanged, so no SQL migration file is needed.
 from __future__ import annotations
 
 import argparse
+import base64
+import logging
 
 from ..database import BugReport, ConversationMessage, SessionLocal
 from ..message_crypto import (
+    _parse_keys,
+    _secrets_by_kid,
     decrypt_text,
     encrypt_text,
     is_encrypted,
 )
+
+logger = logging.getLogger("ai-api")
 
 
 def _active_kid() -> str | None:
@@ -34,12 +40,29 @@ def _active_kid() -> str | None:
     return keys[0][0] if keys else None
 
 
+def _split_envelope(stored: str) -> tuple[str | None, str]:
+    """Split an ``enc:v1:`` value into (kid, token); ("", token) if no kid."""
+    _, _, rest = stored.partition("enc:v1:")
+    kid, _, token = rest.partition(":")
+    return kid or None, token
+
+
 def _row_kid(stored: str | None) -> str | None:
     if not is_encrypted(stored):
         return None
-    _, _, rest = stored.partition("enc:v1:")
-    kid, _, _ = rest.partition(":")
-    return kid or None
+    assert stored is not None
+    kid, _ = _split_envelope(stored)
+    return kid
+
+
+def _looks_like_fernet_token(token: str) -> bool:
+    """Heuristic: a real Fernet token decodes to bytes starting with 0x80."""
+    try:
+        padded = token + "=" * (-len(token) % 4)
+        raw = base64.urlsafe_b64decode(padded)
+    except Exception:
+        return False
+    return len(raw) > 1 and raw[0] == 0x80
 
 
 def _encrypt_value(stored: str | None) -> tuple[str | None, bool]:
@@ -49,26 +72,45 @@ def _encrypt_value(stored: str | None) -> tuple[str | None, bool]:
     active = _active_kid()
     if not active:
         return stored, False
-    kid = _row_kid(stored)
+    if not is_encrypted(stored):
+        return encrypt_text(stored), True
+    kid, token = _split_envelope(stored)
     if kid == active:
         return stored, False
-    plaintext = decrypt_text(stored) if kid else stored
-    if plaintext is None or plaintext == "[undecryptable message]":
+    known = _secrets_by_kid(_parse_keys(None))
+    if kid is not None and kid in known:
+        plaintext = decrypt_text(stored)
+        if plaintext is None or plaintext == "[undecryptable message]":
+            return stored, False
+        return encrypt_text(plaintext), True
+    if _looks_like_fernet_token(token):
+        # Ciphertext under an unknown (retired/lost) key: leave it alone.
         return stored, False
-    return encrypt_text(plaintext), True
+    # Legacy plaintext that happens to start with the prefix: encrypt as-is
+    # (encrypt_text always encrypts, so the read-back is the original text).
+    return encrypt_text(stored), True
 
 
 BATCH_SIZE = 500
 
 
-def _backfill_messages(db, *, dry_run: bool, limit: int) -> tuple[int, int]:
-    """Wrap message rows in batches; commits every batch to bound memory/locks."""
+def _backfill_messages(db, *, dry_run: bool, limit: int) -> tuple[int, int, int]:
+    """Wrap message rows in batches; commits every batch to bound memory/locks.
+
+    Each write is conditional on the value that was read (``WHERE id AND
+    content``), so a concurrent edit landing mid-backfill is never silently
+    overwritten: a rowcount of 0 counts as skipped. Returns
+    (changed, scanned, skipped).
+    """
+    from sqlalchemy import update
+
     messages_changed = 0
     messages_scanned = 0
+    skipped = 0
     offset = 0
     while True:
         rows = (
-            db.query(ConversationMessage)
+            db.query(ConversationMessage.id, ConversationMessage.content)
             .order_by(ConversationMessage.timestamp, ConversationMessage.id)
             .limit(BATCH_SIZE)
             .offset(offset)
@@ -77,48 +119,75 @@ def _backfill_messages(db, *, dry_run: bool, limit: int) -> tuple[int, int]:
         if not rows:
             break
         offset += len(rows)
-        batch_changed = False
-        for row in rows:
+        for row_id, content in rows:
             messages_scanned += 1
-            new_value, changed = _encrypt_value(row.content)
+            new_value, changed = _encrypt_value(content)
             if changed:
                 messages_changed += 1
                 if not dry_run:
-                    row.content = new_value
-                    batch_changed = True
+                    res = db.execute(
+                        update(ConversationMessage)
+                        .where(
+                            ConversationMessage.id == row_id,
+                            ConversationMessage.content == content,
+                        )
+                        .values(content=new_value)
+                    )
+                    if res.rowcount != 1:
+                        skipped += 1
+                        logger.warning(
+                            "backfill: message %s changed concurrently, skipping", row_id
+                        )
             if limit and messages_scanned >= limit:
                 break
-        if not dry_run and batch_changed:
+        if not dry_run:
             db.commit()
-        else:
-            db.expunge_all()
         if limit and messages_scanned >= limit:
             break
-    return messages_changed, messages_scanned
+    return messages_changed, messages_scanned, skipped
 
 
-def _backfill_reports(db, *, dry_run: bool) -> tuple[int, int]:
-    from sqlalchemy.orm.attributes import flag_modified
+def _backfill_reports(db, *, dry_run: bool) -> tuple[int, int, int]:
+    """Wrap report copies in batches; writes are conditional (see above)."""
+    from sqlalchemy import update
 
     reports_changed = 0
     reports_scanned = 0
+    skipped = 0
     offset = 0
     while True:
-        rows = db.query(BugReport).order_by(BugReport.id).limit(BATCH_SIZE).offset(offset).all()
+        rows = (
+            db.query(BugReport.id, BugReport.error_detail, BugReport.context)
+            .order_by(BugReport.id)
+            .limit(BATCH_SIZE)
+            .offset(offset)
+            .all()
+        )
         if not rows:
             break
         offset += len(rows)
-        batch_changed = False
-        for report in rows:
+        for report_id, error_detail, context in rows:
             reports_scanned += 1
             changed = False
-            new_detail, detail_changed = _encrypt_value(report.error_detail)
+            new_detail, detail_changed = _encrypt_value(error_detail)
             if detail_changed:
-                if not dry_run:
-                    report.error_detail = new_detail
-                    batch_changed = True
                 changed = True
-            context = report.context
+                if not dry_run:
+                    res = db.execute(
+                        update(BugReport)
+                        .where(
+                            BugReport.id == report_id,
+                            BugReport.error_detail == error_detail,
+                        )
+                        .values(error_detail=new_detail)
+                    )
+                    if res.rowcount != 1:
+                        skipped += 1
+                        logger.warning(
+                            "backfill: bug report %s changed concurrently, skipping",
+                            report_id,
+                        )
+                        continue
             if isinstance(context, list) and context:
                 new_context = []
                 ctx_changed = False
@@ -130,18 +199,28 @@ def _backfill_reports(db, *, dry_run: bool) -> tuple[int, int]:
                             ctx_changed = True
                     new_context.append(entry)
                 if ctx_changed:
-                    if not dry_run:
-                        report.context = new_context
-                        flag_modified(report, "context")
-                        batch_changed = True
                     changed = True
+                    if not dry_run:
+                        res = db.execute(
+                            update(BugReport)
+                            .where(
+                                BugReport.id == report_id,
+                                BugReport.context == context,
+                            )
+                            .values(context=new_context)
+                        )
+                        if res.rowcount != 1:
+                            skipped += 1
+                            logger.warning(
+                                "backfill: bug report %s changed concurrently, skipping",
+                                report_id,
+                            )
+                            continue
             if changed:
                 reports_changed += 1
-        if not dry_run and batch_changed:
+        if not dry_run:
             db.commit()
-        else:
-            db.expunge_all()
-    return reports_changed, reports_scanned
+    return reports_changed, reports_scanned, skipped
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -157,15 +236,18 @@ def main(argv: list[str] | None = None) -> int:
 
     db = SessionLocal()
     try:
-        messages_changed, messages_scanned = _backfill_messages(
+        messages_changed, messages_scanned, messages_skipped = _backfill_messages(
             db, dry_run=args.dry_run, limit=args.limit
         )
-        reports_changed, reports_scanned = _backfill_reports(db, dry_run=args.dry_run)
+        reports_changed, reports_scanned, reports_skipped = _backfill_reports(
+            db, dry_run=args.dry_run
+        )
         print(
             f"active kid: {active} | "
-            f"messages: {messages_changed}/{messages_scanned} to (re-)wrap | "
-            f"bug_reports: {reports_changed}/{reports_scanned} to (re-)wrap"
-            + (" (dry run)" if args.dry_run else "")
+            f"messages: {messages_changed}/{messages_scanned} to (re-)wrap "
+            f"({messages_skipped} skipped) | "
+            f"bug_reports: {reports_changed}/{reports_scanned} to (re-)wrap "
+            f"({reports_skipped} skipped)" + (" (dry run)" if args.dry_run else "")
         )
         return 0
     finally:

@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     # At-rest encryption for chat text (conversation_messages.content plus the
     # verbatim chat copies in bug_reports). Comma-separated ``kid:base64`` list
     # (each base64 is a 32-byte Fernet key); the first encrypts new rows.
-    # Empty = store plaintext (startup logs a warning). Changing needs a restart.
+    # Empty = store plaintext (first write logs a warning). Changing needs a restart.
     message_encryption_keys: str = ""
 
     # CORS
@@ -402,6 +402,32 @@ class Settings(BaseSettings):
             raise ValueError(
                 "BROADCAST_MIN_DELAY_SECONDS must not exceed BROADCAST_MAX_DELAY_SECONDS"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_message_encryption_keys(self) -> "Settings":
+        # A typo'd key must fail fast at startup, not silently store plaintext
+        # (every write would skip encryption while the operator believes it is on).
+        raw = (self.message_encryption_keys or "").strip()
+        if not raw:
+            return self
+        from .message_crypto import parse_entry_strict
+
+        seen: set[str] = set()
+        for entry in raw.split(","):
+            if not entry.strip():
+                continue
+            try:
+                kid, _ = parse_entry_strict(entry)
+            except ValueError as exc:
+                raise ValueError(f"MESSAGE_ENCRYPTION_KEYS: {exc}") from exc
+            if kid in seen:
+                raise ValueError(
+                    f"MESSAGE_ENCRYPTION_KEYS reuses kid {kid!r}: give the new key "
+                    "a new kid, otherwise new rows decrypt with the wrong key."
+                )
+            seen.add(kid)
+        # All-blank (e.g. " , ") counts as unset, like elsewhere in this file.
         return self
 
 

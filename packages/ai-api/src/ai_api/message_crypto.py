@@ -18,7 +18,32 @@ logger = logging.getLogger("ai-api")
 
 PREFIX = "enc:v1:"
 
+#: Cache of parsed keys by raw setting value: parsing runs once per distinct
+#: value instead of on every encrypt/decrypt call (which also spams the
+#: malformed-entry warning once per message).
+_PARSE_CACHE: dict[str, list[tuple[str, bytes]]] = {}
+
 _warned_unset = False
+
+
+def parse_entry_strict(entry: str) -> tuple[str, bytes]:
+    """Parse one ``kid:base64`` entry, raising on anything malformed.
+
+    Used by the startup config validator so a typo'd key fails fast instead of
+    silently storing plaintext. ``_parse_keys`` stays lenient for robustness.
+    """
+    entry = entry.strip()
+    kid, _, b64 = entry.partition(":")
+    kid, b64 = kid.strip(), b64.strip()
+    if not kid or not b64:
+        raise ValueError(f"malformed entry {entry!r}: want 'kid:base64'")
+    try:
+        secret = base64.urlsafe_b64decode(b64)
+    except Exception as exc:
+        raise ValueError(f"entry for kid {kid!r} is not valid base64") from exc
+    if len(secret) != 32:
+        raise ValueError(f"entry for kid {kid!r} decodes to {len(secret)} bytes, want 32")
+    return kid, secret
 
 
 def _parse_keys(raw: str | None) -> list[tuple[str, bytes]]:
@@ -33,8 +58,12 @@ def _parse_keys(raw: str | None) -> list[tuple[str, bytes]]:
             import os as _os
 
             raw = _os.environ.get("MESSAGE_ENCRYPTION_KEYS", "")
+    raw = raw or ""
+    cached = _PARSE_CACHE.get(raw)
+    if cached is not None:
+        return cached
     keys: list[tuple[str, bytes]] = []
-    for entry in (raw or "").split(","):
+    for entry in raw.split(","):
         entry = entry.strip()
         if not entry:
             continue
@@ -51,7 +80,17 @@ def _parse_keys(raw: str | None) -> list[tuple[str, bytes]]:
             logger.warning("Ignoring MESSAGE_ENCRYPTION_KEYS entry with bad key for kid %r", kid)
             continue
         keys.append((kid, secret))
+    _PARSE_CACHE[raw] = keys
     return keys
+
+
+def _secrets_by_kid(keys: list[tuple[str, bytes]]) -> dict[str, bytes]:
+    """First occurrence wins: encryption uses ``keys[0]``, so decryption of a
+    reused kid must use the same entry encryption used."""
+    out: dict[str, bytes] = {}
+    for kid, secret in keys:
+        out.setdefault(kid, secret)
+    return out
 
 
 def _fernet_for(secret: bytes):
@@ -92,8 +131,7 @@ def decrypt_text(stored: str | None) -> str | None:
     try:
         _, _, rest = stored.partition(PREFIX)
         kid, _, token = rest.partition(":")
-        keys = dict(_parse_keys(None))
-        secret = keys.get(kid)
+        secret = _secrets_by_kid(_parse_keys(None)).get(kid)
         if secret is None:
             logger.warning("No decryption key for kid %r", kid)
             return "[undecryptable message]"
