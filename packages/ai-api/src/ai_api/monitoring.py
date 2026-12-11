@@ -2,7 +2,8 @@
 
 Enabled only when ``SENTRY_DSN_PYTHON`` is set. Chat text and credentials must
 never leave the host, so request bodies are never sent, local variables are not
-captured, and the auth headers are filtered out of every event.
+captured, and the auth headers are filtered out of every error event
+(``_scrub_event``); spans are covered by the ``data_collection`` settings.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ _SENSITIVE_HEADERS = frozenset(
 
 
 def _scrub_event(event: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any]:
-    """Drop the request body and mask auth headers (errors and transactions)."""
+    """Drop the request body and mask auth headers (error events)."""
     request = event.get("request")
     if not isinstance(request, dict):
         return event
@@ -58,6 +59,19 @@ def init_sentry(service: str) -> None:
             # at the source.
             "cookies": {"mode": "off"},
             "url_query_params": {"mode": "off"},
+            # The default header denylist misses `cookie`, and spans skip
+            # `_scrub_event`, so add the names it masks to the denylist.
+            "http_headers": {
+                "request": {
+                    "mode": "denylist",
+                    "terms": [
+                        "cookie",
+                        "x-api-key",
+                        "authorization",
+                        "x-telegram-bot-api-secret-token",
+                    ],
+                }
+            },
         },
         before_send=_scrub_event,
     )
