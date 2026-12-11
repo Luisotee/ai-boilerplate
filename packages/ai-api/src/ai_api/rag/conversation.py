@@ -64,6 +64,15 @@ def get_context_messages(
         # Never assign decrypted plaintext onto an attached row: it would mark
         # it dirty and a later commit would write plaintext back to the DB.
         set_committed_value(m, "content", decrypt_text(m.content))
+    # The match itself must also read back decrypted: callers pass an attached
+    # row holding ciphertext today (no in-repo callers yet, but the export is
+    # public), and returning it raw would hand the model an enc:v1: string.
+    from sqlalchemy.orm import object_session as _object_session
+
+    if _object_session(matched_message) is None:
+        matched_message.content = decrypt_text(matched_message.content)
+    else:
+        set_committed_value(matched_message, "content", decrypt_text(matched_message.content))
 
     logger.info(
         f"Context window: {len(messages_before)} before, {len(messages_after)} after (window_size={window_size})"

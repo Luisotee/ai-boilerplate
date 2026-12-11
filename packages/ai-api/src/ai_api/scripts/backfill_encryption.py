@@ -99,27 +99,39 @@ def _backfill_messages(db, *, dry_run: bool, limit: int) -> tuple[int, int, int]
 
     Each write is conditional on the value that was read (``WHERE id AND
     content``), so a concurrent edit landing mid-backfill is never silently
-    overwritten: a rowcount of 0 counts as skipped. Returns
-    (changed, scanned, skipped).
+    overwritten: a rowcount of 0 counts as skipped. Pagination is by keyset on
+    (timestamp, id): unlike OFFSET, a concurrent delete shifting later rows
+    down cannot make a row skipped silently (a rerun still heals, but one pass
+    covers the table). Returns (changed, scanned, skipped).
     """
-    from sqlalchemy import update
+    from sqlalchemy import and_, or_, update
 
     messages_changed = 0
     messages_scanned = 0
     skipped = 0
-    offset = 0
+    last_ts = None
+    last_id = None
     while True:
-        rows = (
-            db.query(ConversationMessage.id, ConversationMessage.content)
-            .order_by(ConversationMessage.timestamp, ConversationMessage.id)
-            .limit(BATCH_SIZE)
-            .offset(offset)
-            .all()
-        )
+        q = db.query(
+            ConversationMessage.id,
+            ConversationMessage.content,
+            ConversationMessage.timestamp,
+        ).order_by(ConversationMessage.timestamp, ConversationMessage.id)
+        if last_ts is not None:
+            q = q.filter(
+                or_(
+                    ConversationMessage.timestamp > last_ts,
+                    and_(
+                        ConversationMessage.timestamp == last_ts,
+                        ConversationMessage.id > last_id,
+                    ),
+                )
+            )
+        rows = q.limit(BATCH_SIZE).all()
         if not rows:
             break
-        offset += len(rows)
-        for row_id, content in rows:
+        for row_id, content, row_ts in rows:
+            last_ts, last_id = row_ts, row_id
             messages_scanned += 1
             new_value, changed = _encrypt_value(content)
             if changed:
@@ -147,26 +159,38 @@ def _backfill_messages(db, *, dry_run: bool, limit: int) -> tuple[int, int, int]
     return messages_changed, messages_scanned, skipped
 
 
-def _backfill_reports(db, *, dry_run: bool) -> tuple[int, int, int]:
-    """Wrap report copies in batches; writes are conditional (see above)."""
-    from sqlalchemy import update
+def _backfill_reports(db, *, dry_run: bool, limit: int = 0) -> tuple[int, int, int]:
+    """Wrap report copies in batches; writes are conditional (see above).
+
+    Keyset pagination on (created_at, id), same rationale as messages.
+    ``limit`` caps report rows scanned, like messages (0 = all).
+    """
+    from sqlalchemy import and_, or_, update
 
     reports_changed = 0
     reports_scanned = 0
     skipped = 0
-    offset = 0
+    last_ts = None
+    last_id = None
     while True:
-        rows = (
-            db.query(BugReport.id, BugReport.error_detail, BugReport.context)
-            .order_by(BugReport.id)
-            .limit(BATCH_SIZE)
-            .offset(offset)
-            .all()
-        )
+        q = db.query(
+            BugReport.id, BugReport.error_detail, BugReport.context, BugReport.created_at
+        ).order_by(BugReport.created_at, BugReport.id)
+        if last_ts is not None:
+            q = q.filter(
+                or_(
+                    BugReport.created_at > last_ts,
+                    and_(
+                        BugReport.created_at == last_ts,
+                        BugReport.id > last_id,
+                    ),
+                )
+            )
+        rows = q.limit(BATCH_SIZE).all()
         if not rows:
             break
-        offset += len(rows)
-        for report_id, error_detail, context in rows:
+        for report_id, error_detail, context, row_ts in rows:
+            last_ts, last_id = row_ts, report_id
             reports_scanned += 1
             changed = False
             new_detail, detail_changed = _encrypt_value(error_detail)
@@ -218,15 +242,19 @@ def _backfill_reports(db, *, dry_run: bool) -> tuple[int, int, int]:
                             continue
             if changed:
                 reports_changed += 1
+            if limit and reports_scanned >= limit:
+                break
         if not dry_run:
             db.commit()
+        if limit and reports_scanned >= limit:
+            break
     return reports_changed, reports_scanned, skipped
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m ai_api.scripts.backfill_encryption")
     parser.add_argument("--dry-run", action="store_true", help="count only, change nothing")
-    parser.add_argument("--limit", type=int, default=0, help="max message rows to scan (0 = all)")
+    parser.add_argument("--limit", type=int, default=0, help="max rows to scan per table (0 = all)")
     args = parser.parse_args(argv)
 
     active = _active_kid()
@@ -240,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
             db, dry_run=args.dry_run, limit=args.limit
         )
         reports_changed, reports_scanned, reports_skipped = _backfill_reports(
-            db, dry_run=args.dry_run
+            db, dry_run=args.dry_run, limit=args.limit
         )
         print(
             f"active kid: {active} | "
