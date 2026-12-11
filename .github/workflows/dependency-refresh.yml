@@ -1,0 +1,93 @@
+name: Monthly dependency refresh
+
+# One consolidated minor/patch refresh per month across pnpm + uv, on top of
+# the weekly Dependabot PRs (see .github/dependabot.yml). Caret ranges in
+# package.json / pyproject.toml keep majors out: TypeScript stays 5.x, vitest
+# 5.x, google-genai stays <3 (pydantic-ai requires >=2.34,<3), the Python and
+# Node runtime images stay pinned (CI pins Python 3.11, Dockerfiles pin
+# node:22-alpine). A major bump is always a deliberate manual PR, never from
+# this job.
+on:
+  schedule:
+    # 06:00 UTC on the 1st of each month (03:00 Brasilia).
+    - cron: "0 6 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: monthly-dependency-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: Refresh lockfiles
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Upgrade Python lockfile
+        working-directory: packages/ai-api
+        run: uv lock --upgrade
+
+      - name: Upgrade pnpm lockfile
+        run: pnpm update -r
+
+      - name: Reinstall after refresh
+        run: pnpm install --no-frozen-lockfile
+
+      # Same checks as CI: the PR only opens when everything passes.
+      - name: Lint (ESLint)
+        run: pnpm exec eslint packages/whatsapp-client/src packages/whatsapp-cloud/src packages/telegram-client/src
+
+      - name: Format check (Prettier)
+        run: pnpm exec prettier --check packages/whatsapp-client/src packages/whatsapp-cloud/src packages/telegram-client/src
+
+      - name: Type-check/build (tsc)
+        run: pnpm -r build
+
+      - name: Lint (Ruff)
+        working-directory: packages/ai-api
+        run: uv run ruff check --config pyproject.toml . ../../scripts
+
+      - name: Format check (Ruff)
+        working-directory: packages/ai-api
+        run: uv run ruff format --config pyproject.toml . ../../scripts --check
+
+      - name: Open refresh PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if git status --porcelain | grep -q .; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git checkout -B chore/dependency-refresh
+            git add -A
+            git commit -m "chore(deps): monthly dependency refresh"
+            git push --force-with-lease origin chore/dependency-refresh
+            if gh pr view chore/dependency-refresh --json number >/dev/null 2>&1; then
+              echo "Refresh PR already open."
+            else
+              gh pr create --base main --head chore/dependency-refresh \
+                --title "chore(deps): monthly dependency refresh" \
+                --body "Automated monthly refresh (uv lock --upgrade + pnpm update -r) with CI checks green. Majors stay out via caret ranges; deliberate majors remain manual PRs."
+            fi
+          else
+            echo "Lockfiles already up to date; no PR needed."
+          fi

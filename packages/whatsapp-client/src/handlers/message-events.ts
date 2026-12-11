@@ -27,10 +27,7 @@ import { isWhitelisted, type Whitelist } from '../utils/whitelist.js';
  * Every other update (receipts, reactions, polls, …) is not ours.
  */
 export type MessageEventKind =
-  | { kind: 'revoke' }
-  | { kind: 'edit'; text: string }
-  | { kind: 'edit-no-text' }
-  | null;
+  { kind: 'revoke' } | { kind: 'edit'; text: string } | { kind: 'edit-no-text' } | null;
 
 export function classifyMessageUpdate({ key, update }: WAMessageUpdate): MessageEventKind {
   if (key.fromMe || !key.id || !key.remoteJid || key.remoteJid === 'status@broadcast') return null;
