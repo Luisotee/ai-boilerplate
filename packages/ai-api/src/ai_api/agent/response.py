@@ -125,7 +125,6 @@ async def get_ai_response(
     logger.info("=" * 80)
     logger.info("✅ AGENT COMPLETED")
     logger.info(f"   Final response length: {len(full_response)} characters")
-    logger.info(f"   Full response:\n{full_response}")
     logger.info("=" * 80)
 
 
