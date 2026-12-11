@@ -49,6 +49,7 @@ from ..deps import limiter
 from ..kb_models import KnowledgeBaseDocument
 from ..llama_credits import credits_overview
 from ..logger import logger
+from ..message_crypto import decrypt_text
 from ..process_heartbeat import read_processes
 from ..queue.connection import get_arq_redis
 from ..runtime_config import (
@@ -715,7 +716,7 @@ async def get_user_messages(
     items = [
         MessageItem(
             role=m.role,
-            content=m.content,
+            content=decrypt_text(m.content),
             sender_name=m.sender_name,
             timestamp=m.timestamp,
         )

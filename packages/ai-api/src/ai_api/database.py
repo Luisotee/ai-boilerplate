@@ -1155,6 +1155,10 @@ def get_conversation_history(
         .limit(size)
         .all()
     )
+    from .message_crypto import decrypt_text
+
+    for m in messages:
+        m.content = decrypt_text(m.content)
     return list(reversed(messages))
 
 
@@ -1222,6 +1226,10 @@ def get_conversation_messages(
     effective_limit = max(1, min(limit or MAX_FLAT_MESSAGES, MAX_FLAT_MESSAGES))
     messages = query.order_by(ConversationMessage.timestamp.desc()).limit(effective_limit).all()
 
+    from .message_crypto import decrypt_text
+
+    for m in messages:
+        m.content = decrypt_text(m.content)
     return list(reversed(messages))
 
 
@@ -1248,10 +1256,12 @@ def save_message(
     user = get_or_create_user(
         db, whatsapp_jid, conversation_type, name=name, phone=phone, whatsapp_lid=whatsapp_lid
     )
+    from .message_crypto import encrypt_text
+
     message = ConversationMessage(
         user_id=user.id,
         role=role,
-        content=content,
+        content=encrypt_text(content),
         sender_jid=sender_jid,
         sender_name=sender_name,
         embedding=embedding,

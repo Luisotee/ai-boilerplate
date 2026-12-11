@@ -422,11 +422,13 @@ def topic_embedding_text(topic: Topic) -> str:
 
 
 def _detach(row: ConversationMessage) -> Msg:
+    from ..message_crypto import decrypt_text
+
     return Msg(
         id=row.id,
         timestamp=row.timestamp,
         role=row.role,
-        content=row.content,
+        content=decrypt_text(row.content),
         sender_name=row.sender_name,
     )
 
