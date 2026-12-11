@@ -14,7 +14,7 @@ pino-pretty is used only when `NODE_ENV !== 'production'` (the Dockerfiles set `
 
 ## Observability
 
-- **Sentry** is opt-in per service (`SENTRY_DSN_NODE` on the three Node clients, `SENTRY_DSN_PYTHON` on the AI API and its worker). The AI API scrubs every event before sending (`monitoring._scrub_event`): request bodies are dropped, sensitive headers (authorization, cookies, API keys) masked, and `include_local_variables` stays off.
+- **Sentry** is opt-in per service (`SENTRY_DSN_NODE` on the three Node clients, `SENTRY_DSN_PYTHON` on the AI API and its worker). The AI API scrubs every event before sending (`monitoring._scrub_event`): request bodies are dropped, sensitive headers (authorization, cookies, API keys) masked, and `data_collection` turns off stack-frame variables, user info, HTTP bodies and LLM inputs/outputs (sentry-sdk 3 defaults them on).
 - **Metrics**: setting `METRICS_ENABLED=true` serves Prometheus metrics at `/metrics` on the three clients and the AI API. The endpoint requires `X-API-Key` or a Bearer token, and its labels are route templates (never raw paths). The `monitoring` compose profile runs Grafana Alloy, which scrapes all four and remote-writes to Grafana Cloud.
 
 ## Build-context ignore files

@@ -43,9 +43,17 @@ def init_sentry(service: str) -> None:
         environment=settings.sentry_environment,
         release=f"ai-api@{service}",
         traces_sample_rate=settings.sentry_traces_sample_rate,
-        # Privacy: never ship request bodies or stack-frame local variables.
+        # Privacy: never ship request bodies, stack-frame local variables, user
+        # info or LLM prompts/replies. sentry-sdk 3 replaced
+        # `include_local_variables` with `data_collection` and defaults every
+        # one of these to on.
         max_request_body_size="never",
-        include_local_variables=False,
+        data_collection={
+            "user_info": False,
+            "stack_frame_variables": False,
+            "http_bodies": [],
+            "gen_ai": {"inputs": False, "outputs": False},
+        },
         before_send=_scrub_event,
         before_send_transaction=_scrub_event,
     )
