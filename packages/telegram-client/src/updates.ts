@@ -485,7 +485,9 @@ function botIdentity(): BotIdentity | undefined {
   }
   return {
     id: bot.botInfo.id,
-    username: bot.botInfo.username,
+    // grammy 1.48 types `username` as optional; a bot always has one, and the
+    // mention checks below only match non-empty slices, so '' degrades safely.
+    username: bot.botInfo.username ?? '',
     typedNames: [config.botName, bot.botInfo.first_name],
   };
 }

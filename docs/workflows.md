@@ -18,3 +18,11 @@ Step lists behind the Common Workflows section of the root `CLAUDE.md` / `AGENTS
 4. Add integration tests in `tests/integration/` using `httpx.AsyncClient` with `ASGITransport`
 
 The Baileys handler, Cloud handler and Baileys multipart-route workflows are in the matching package's `CLAUDE.md`.
+
+## Monthly dependency refresh (`.github/workflows/dependency-refresh.yml`)
+1. Runs on the 1st of each month (06:00 UTC) and on `workflow_dispatch` (Actions tab → "Monthly dependency refresh" → Run workflow)
+2. Refreshes within caret ranges only: `uv lock --upgrade` (ai-api) + `pnpm update -r -w` (workspace root, including the root devDependencies), then `pnpm install --no-frozen-lockfile`
+3. Runs the CI checks in-job (ESLint, Prettier check, `pnpm -r build`, Ruff check + format check); the PR only opens when everything passes
+4. Pushes to the single `chore/dependency-refresh` branch (force-with-lease) and opens one PR against `main`; if the branch's PR is already open it is updated, and if nothing changed no PR is opened
+5. Majors never ride along: caret ranges pin TypeScript 5.x, vitest 5.x, `sentry-sdk<4`, `google-genai` within pydantic-ai's `>=2.34,<3`, CI pins Python 3.11 and the Dockerfiles pin `node:22-alpine`. A major (Python/Node/TS) is always a deliberate manual PR
+6. Weekly Dependabot PRs stay as-is (`dependabot.yml`, minor/patch groups + cooldown); the monthly job is the consolidation point, not a replacement
