@@ -65,7 +65,12 @@ def is_encrypted(value: str | None) -> bool:
 
 
 def encrypt_text(plaintext: str | None) -> str | None:
-    """Encrypt for storage; plaintext passthrough when no key is configured."""
+    """Encrypt for storage; plaintext passthrough when no key is configured.
+
+    Always encrypts (even a value starting with the ``enc:v1:`` prefix: that is
+    user text, not a wrapped value). The "already wrapped" skip lives only in
+    the backfill script, which re-wraps by key id.
+    """
     if plaintext is None:
         return None
     keys = _parse_keys(None)
@@ -74,8 +79,6 @@ def encrypt_text(plaintext: str | None) -> str | None:
         if not _warned_unset:
             logger.warning("MESSAGE_ENCRYPTION_KEYS is not set: chat messages stored in plaintext")
             _warned_unset = True
-        return plaintext
-    if is_encrypted(plaintext):
         return plaintext
     kid, secret = keys[0]
     token = _fernet_for(secret).encrypt(plaintext.encode("utf-8")).decode("ascii")

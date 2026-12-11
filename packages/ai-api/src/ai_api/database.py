@@ -1155,10 +1155,14 @@ def get_conversation_history(
         .limit(size)
         .all()
     )
+    from sqlalchemy.orm.attributes import set_committed_value
+
     from .message_crypto import decrypt_text
 
     for m in messages:
-        m.content = decrypt_text(m.content)
+        # Plain attribute assignment would mark the row dirty and a later
+        # commit on this session would write plaintext back to the database.
+        set_committed_value(m, "content", decrypt_text(m.content))
     return list(reversed(messages))
 
 
@@ -1226,10 +1230,14 @@ def get_conversation_messages(
     effective_limit = max(1, min(limit or MAX_FLAT_MESSAGES, MAX_FLAT_MESSAGES))
     messages = query.order_by(ConversationMessage.timestamp.desc()).limit(effective_limit).all()
 
+    from sqlalchemy.orm.attributes import set_committed_value
+
     from .message_crypto import decrypt_text
 
     for m in messages:
-        m.content = decrypt_text(m.content)
+        # Plain attribute assignment would mark the row dirty and a later
+        # commit on this session would write plaintext back to the database.
+        set_committed_value(m, "content", decrypt_text(m.content))
     return list(reversed(messages))
 
 

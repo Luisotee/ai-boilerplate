@@ -58,41 +58,65 @@ def _encrypt_value(stored: str | None) -> tuple[str | None, bool]:
     return encrypt_text(plaintext), True
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m ai_api.scripts.backfill_encryption")
-    parser.add_argument("--dry-run", action="store_true", help="count only, change nothing")
-    parser.add_argument("--limit", type=int, default=0, help="max message rows to scan (0 = all)")
-    args = parser.parse_args(argv)
+BATCH_SIZE = 500
 
-    active = _active_kid()
-    if not active:
-        print("MESSAGE_ENCRYPTION_KEYS is not set: nothing to backfill.")
-        return 1
 
-    db = SessionLocal()
-    try:
-        msg_q = db.query(ConversationMessage).order_by(ConversationMessage.id)
-        if args.limit:
-            msg_q = msg_q.limit(args.limit)
-        messages_changed = 0
-        messages_scanned = 0
-        for row in msg_q.yield_per(500):
+def _backfill_messages(db, *, dry_run: bool, limit: int) -> tuple[int, int]:
+    """Wrap message rows in batches; commits every batch to bound memory/locks."""
+    messages_changed = 0
+    messages_scanned = 0
+    offset = 0
+    while True:
+        rows = (
+            db.query(ConversationMessage)
+            .order_by(ConversationMessage.timestamp, ConversationMessage.id)
+            .limit(BATCH_SIZE)
+            .offset(offset)
+            .all()
+        )
+        if not rows:
+            break
+        offset += len(rows)
+        batch_changed = False
+        for row in rows:
             messages_scanned += 1
             new_value, changed = _encrypt_value(row.content)
             if changed:
-                if not args.dry_run:
-                    row.content = new_value
                 messages_changed += 1
+                if not dry_run:
+                    row.content = new_value
+                    batch_changed = True
+            if limit and messages_scanned >= limit:
+                break
+        if not dry_run and batch_changed:
+            db.commit()
+        else:
+            db.expunge_all()
+        if limit and messages_scanned >= limit:
+            break
+    return messages_changed, messages_scanned
 
-        reports_changed = 0
-        reports_scanned = 0
-        for report in db.query(BugReport).order_by(BugReport.id).yield_per(200):
+
+def _backfill_reports(db, *, dry_run: bool) -> tuple[int, int]:
+    from sqlalchemy.orm.attributes import flag_modified
+
+    reports_changed = 0
+    reports_scanned = 0
+    offset = 0
+    while True:
+        rows = db.query(BugReport).order_by(BugReport.id).limit(BATCH_SIZE).offset(offset).all()
+        if not rows:
+            break
+        offset += len(rows)
+        batch_changed = False
+        for report in rows:
             reports_scanned += 1
             changed = False
             new_detail, detail_changed = _encrypt_value(report.error_detail)
             if detail_changed:
-                if not args.dry_run:
+                if not dry_run:
                     report.error_detail = new_detail
+                    batch_changed = True
                 changed = True
             context = report.context
             if isinstance(context, list) and context:
@@ -106,17 +130,37 @@ def main(argv: list[str] | None = None) -> int:
                             ctx_changed = True
                     new_context.append(entry)
                 if ctx_changed:
-                    if not args.dry_run:
-                        from sqlalchemy.orm.attributes import flag_modified
-
+                    if not dry_run:
                         report.context = new_context
                         flag_modified(report, "context")
+                        batch_changed = True
                     changed = True
             if changed:
                 reports_changed += 1
-
-        if not args.dry_run:
+        if not dry_run and batch_changed:
             db.commit()
+        else:
+            db.expunge_all()
+    return reports_changed, reports_scanned
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m ai_api.scripts.backfill_encryption")
+    parser.add_argument("--dry-run", action="store_true", help="count only, change nothing")
+    parser.add_argument("--limit", type=int, default=0, help="max message rows to scan (0 = all)")
+    args = parser.parse_args(argv)
+
+    active = _active_kid()
+    if not active:
+        print("MESSAGE_ENCRYPTION_KEYS is not set: nothing to backfill.")
+        return 1
+
+    db = SessionLocal()
+    try:
+        messages_changed, messages_scanned = _backfill_messages(
+            db, dry_run=args.dry_run, limit=args.limit
+        )
+        reports_changed, reports_scanned = _backfill_reports(db, dry_run=args.dry_run)
         print(
             f"active kid: {active} | "
             f"messages: {messages_changed}/{messages_scanned} to (re-)wrap | "

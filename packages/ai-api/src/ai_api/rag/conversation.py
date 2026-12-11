@@ -56,10 +56,14 @@ def get_context_messages(
         .all()
     )
 
+    from sqlalchemy.orm.attributes import set_committed_value
+
     from ..message_crypto import decrypt_text
 
     for m in [*messages_before, *messages_after]:
-        m.content = decrypt_text(m.content)
+        # Never assign decrypted plaintext onto an attached row: it would mark
+        # it dirty and a later commit would write plaintext back to the DB.
+        set_committed_value(m, "content", decrypt_text(m.content))
 
     logger.info(
         f"Context window: {len(messages_before)} before, {len(messages_after)} after (window_size={window_size})"
@@ -143,10 +147,13 @@ def get_batch_context_messages(
         .all()
     )
 
+    from sqlalchemy.orm.attributes import set_committed_value
+
     from ..message_crypto import decrypt_text as _decrypt_batch
 
     for m in all_context_messages:
-        m.content = _decrypt_batch(m.content)
+        # Attached row: don't mark it dirty with decrypted plaintext.
+        set_committed_value(m, "content", _decrypt_batch(m.content))
 
     logger.info(
         f"Batch context fetch: {len(all_context_messages)} messages for {len(matched_messages)} matches"
