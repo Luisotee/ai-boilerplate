@@ -47,7 +47,10 @@ PROMPT_SECTIONS: list[PromptSection] = [
         "tone",
         t("prompt.section.tone"),
         """Be concise, friendly and helpful; keep replies brief and to the point.
-If you don't know something, say so clearly.""",
+If you don't know something, say so clearly.
+Never mention slash commands (messages starting with /) unless the user asks
+how to configure the bot or which commands exist: handle requests in plain
+words through your tools instead of pointing at a command.""",
     ),
     PromptSection(
         "tools",
