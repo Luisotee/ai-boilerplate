@@ -53,9 +53,13 @@ def init_sentry(service: str) -> None:
             "stack_frame_variables": False,
             "http_bodies": [],
             "gen_ai": {"inputs": False, "outputs": False},
+            # Spans can't be scrubbed by a hook in sentry-sdk 3 (it dropped
+            # `before_send_transaction`), so keep cookies and query strings off
+            # at the source.
+            "cookies": {"mode": "off"},
+            "url_query_params": {"mode": "off"},
         },
         before_send=_scrub_event,
-        before_send_transaction=_scrub_event,
     )
     logger.info(f"Sentry enabled for {service}")
 
