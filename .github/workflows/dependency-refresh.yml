@@ -46,7 +46,7 @@ jobs:
         run: uv lock --upgrade
 
       - name: Upgrade pnpm lockfile
-        run: pnpm update -r
+        run: pnpm update -r -w
 
       - name: Reinstall after refresh
         run: pnpm install --no-frozen-lockfile
@@ -80,8 +80,12 @@ jobs:
             git checkout -B chore/dependency-refresh
             git add -A
             git commit -m "chore(deps): monthly dependency refresh"
+            # The checkout is a single-branch clone, so fetch the branch first:
+            # otherwise --force-with-lease treats the remote ref as
+            # expected-absent and rejects the push when the branch exists.
+            git fetch origin chore/dependency-refresh || true
             git push --force-with-lease origin chore/dependency-refresh
-            if gh pr view chore/dependency-refresh --json number >/dev/null 2>&1; then
+            if [ "$(gh pr list --head chore/dependency-refresh --state open --json number -q 'length')" -gt 0 ]; then
               echo "Refresh PR already open."
             else
               gh pr create --base main --head chore/dependency-refresh \
