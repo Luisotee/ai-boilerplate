@@ -56,6 +56,21 @@ def get_context_messages(
         .all()
     )
 
+    from sqlalchemy.orm.attributes import set_committed_value
+
+    from ..message_crypto import decrypt_text
+
+    for m in [*messages_before, *messages_after]:
+        # Never assign decrypted plaintext onto an attached row: it would mark
+        # it dirty and a later commit would write plaintext back to the DB.
+        set_committed_value(m, "content", decrypt_text(m.content))
+    # The match itself must also read back decrypted: callers pass an attached
+    # row holding ciphertext today (no in-repo callers yet, but the export is
+    # public), and returning it raw would hand the model an enc:v1: string.
+    # set_committed_value works on persistent, detached and transient
+    # instances alike, and never marks the row dirty.
+    set_committed_value(matched_message, "content", decrypt_text(matched_message.content))
+
     logger.info(
         f"Context window: {len(messages_before)} before, {len(messages_after)} after (window_size={window_size})"
     )
@@ -137,6 +152,14 @@ def get_batch_context_messages(
         .order_by(ConversationMessage.timestamp)
         .all()
     )
+
+    from sqlalchemy.orm.attributes import set_committed_value
+
+    from ..message_crypto import decrypt_text as _decrypt_batch
+
+    for m in all_context_messages:
+        # Attached row: don't mark it dirty with decrypted plaintext.
+        set_committed_value(m, "content", _decrypt_batch(m.content))
 
     logger.info(
         f"Batch context fetch: {len(all_context_messages)} messages for {len(matched_messages)} matches"
@@ -258,12 +281,14 @@ async def search_conversation_history(
 
     # Convert to ConversationMessage objects
     matched_messages = []
+    from ..message_crypto import decrypt_text as _decrypt_match
+
     for row in rows:
         msg = ConversationMessage(
             id=row.id,
             user_id=row.user_id,
             role=row.role,
-            content=row.content,
+            content=_decrypt_match(row.content),
             sender_jid=row.sender_jid,
             sender_name=row.sender_name,
             timestamp=row.timestamp,

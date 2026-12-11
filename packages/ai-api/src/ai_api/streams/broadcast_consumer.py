@@ -568,7 +568,13 @@ def _record(
         if status == "sent":
             rec.sent_at = _utcnow()
         if rec.user_id and history_text is not None:
-            db.add(ConversationMessage(user_id=rec.user_id, role="assistant", content=history_text))
+            from ..message_crypto import encrypt_text
+
+            db.add(
+                ConversationMessage(
+                    user_id=rec.user_id, role="assistant", content=encrypt_text(history_text)
+                )
+            )
         if observer is not None:
             user = db.get(User, rec.user_id) if rec.user_id else None
             observer.record_outcome(

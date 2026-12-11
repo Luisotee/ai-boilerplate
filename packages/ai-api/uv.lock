@@ -52,6 +52,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "croniter" },
+    { name = "cryptography" },
     { name = "ddgs" },
     { name = "fastapi" },
     { name = "genai-prices" },
@@ -101,6 +102,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "croniter", specifier = ">=7.0.0" },
+    { name = "cryptography", specifier = ">=51.0.0" },
     { name = "ddgs", specifier = ">=9.10.0" },
     { name = "docling", marker = "extra == 'docling'", specifier = ">=2.64.0" },
     { name = "docling-core", extras = ["chunking-openai"], marker = "extra == 'docling'", specifier = ">=2.54.1" },

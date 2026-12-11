@@ -51,14 +51,16 @@ def _summary_fields(report: BugReport, user_name: str | None) -> dict:
 
 
 def _detail(report: BugReport, user_name: str | None) -> BugReportDetail:
+    from ..message_crypto import decrypt_context, decrypt_text
+
     return BugReportDetail(
         **_summary_fields(report, user_name),
         description=report.description or "",
         job_id=report.job_id,
         document_id=report.document_id,
         models=report.models,
-        error_detail=report.error_detail,
-        context=report.context,
+        error_detail=decrypt_text(report.error_detail),
+        context=decrypt_context(report.context),
         resolution_note=report.resolution_note,
     )
 

@@ -375,11 +375,13 @@ def _settle_run(
         if settle_notice == NOTICE_FIRST and recent_agent_failure(db, task, run, now):
             settle_notice = None  # an intermittent failure already warned this week
         if history_text is not None and task is not None:
+            from ..message_crypto import encrypt_text
+
             db.add(
                 ConversationMessage(
                     user_id=task.user_id,
                     role="assistant",
-                    content=history_text,
+                    content=encrypt_text(history_text),
                     tool_calls=tool_calls,
                 )
             )

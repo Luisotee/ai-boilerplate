@@ -221,6 +221,8 @@ def file_report(
 
     Runs in the agent run's session; the user-row lock is held until the commit.
     """
+    from ..message_crypto import encrypt_context
+
     _lock_user(db, user_id)
     cap = int(runtime_config.get("bug_reports_per_user_per_hour"))
     if reports_in_last_hour(db, user_id) >= cap:
@@ -236,7 +238,7 @@ def file_report(
         conversation_type=conversation_type,
         job_id=job_id,
         models=current_models(),
-        context=snapshot_context(db, user_id),
+        context=encrypt_context(snapshot_context(db, user_id)),
     )
     db.add(report)
     db.commit()
@@ -245,6 +247,8 @@ def file_report(
 
 def _record(db: Session, fp: str, fields: dict) -> None:
     """Insert a report, or bump the open one with this fingerprint (atomic)."""
+    from ..message_crypto import encrypt_context, encrypt_text
+
     user_id = fields.get("user_id")
     if user_id and _lock_user(db, user_id) is None:
         user_id = None  # the row was deleted (e.g. merged away): nothing to point at
@@ -254,7 +258,8 @@ def _record(db: Session, fp: str, fields: dict) -> None:
         "id": uuid.uuid4(),
         "status": "open",
         "user_id": user_id,
-        "context": snapshot_context(db, user_id),
+        "context": encrypt_context(snapshot_context(db, user_id)),
+        "error_detail": encrypt_text(fields.get("error_detail")),
         "fingerprint": fp,
         "occurrences": 1,
         "created_at": now,

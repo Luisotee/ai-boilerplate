@@ -280,9 +280,11 @@ def _save_history(notice: Notice) -> None:
     """Keep the notice in the recipient's history, so "what is this?" has context."""
     db = SessionLocal()
     try:
+        from ..message_crypto import encrypt_text
+
         db.add(
             ConversationMessage(
-                user_id=notice.history_user_id, role="assistant", content=notice.text
+                user_id=notice.history_user_id, role="assistant", content=encrypt_text(notice.text)
             )
         )
         db.commit()

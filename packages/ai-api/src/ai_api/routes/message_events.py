@@ -70,11 +70,13 @@ async def edit(request: EditMessageRequest, db: Session = Depends(get_db)):
             return MessageEventResponse(changed=0)
 
         embedding_service = create_embedding_service(settings.gemini_api_key)
+        from ..message_crypto import decrypt_text
+
         for row in rows:
             embedding = None
             if embedding_service:
                 try:
-                    embedding = await embedding_service.generate(row.content)
+                    embedding = await embedding_service.generate(decrypt_text(row.content))
                 except Exception:
                     logger.error("Embedding generation failed for an edited message", exc_info=True)
             row.embedding = embedding or None

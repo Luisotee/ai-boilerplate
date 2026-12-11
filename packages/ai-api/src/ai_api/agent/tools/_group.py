@@ -131,12 +131,18 @@ async def group_action_gate(
                     # Same message, same run: still waiting for the admin.
                     return _pending_text(deps, summary, pending["nonce"])
                 words = _confirm_words(pending["nonce"])
+                from ...message_crypto import decrypt_text
+
                 # A Baileys private message stores no sender_jid: the chat's own JID
                 # stands for the sender there, never inside a group.
                 in_group = is_group_jid(deps.whatsapp_jid)
                 confirmed = any(
                     (r.sender_jid if in_group else (r.sender_jid or deps.whatsapp_jid)) == sender
-                    and re.search(rf"\b{re.escape(words)}\b", r.content or "", re.IGNORECASE)
+                    and re.search(
+                        rf"\b{re.escape(words)}\b",
+                        decrypt_text(r.content) or "",
+                        re.IGNORECASE,
+                    )
                     for r in rows
                 )
                 # In a group the sender must be a confirmed admin now; from a private
