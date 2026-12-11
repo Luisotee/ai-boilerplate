@@ -48,7 +48,7 @@ async def settings(
     - "announcements": the operators' update messages; enabled=false stops them
       ("stop sending me news"), enabled=true resumes them; that stops every scheduled
       message too. With scheduled_send_number, only that scheduled message (the
-      number in its footer, "/broadcast off 3").
+      number shown in its footer).
 
     Languages: en, es, pt, fr, de. In a group these are the group's settings and
     only a group admin may change them.
