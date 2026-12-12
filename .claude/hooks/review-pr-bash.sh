@@ -3,13 +3,15 @@
 #
 # The reviewer reads untrusted PR text (diff, title, comments). This hook makes
 # "read-only" enforced rather than promised: only an allowlist of read-only
-# git/gh commands runs, and shell operators, redirects and substitutions are
-# refused, so injected instructions cannot write files, reach the network or
-# read secrets. Exit 2 blocks the call and feeds stderr back to the agent.
+# git/gh commands runs, and shell operators, redirects, substitutions, quotes and
+# backslashes are refused, so injected instructions cannot write files, run
+# programs or reach the network. It is an execution guard, not a confidentiality
+# boundary: `rg` and `git diff --no-index` still read paths on disk. Exit 2
+# blocks the call and feeds stderr back to the agent.
 set -euo pipefail
 
 deny() {
-  echo "review-pr is read-only: $1. Allowed: git status|branch|log|diff|show|rev-parse|ls-files|blame|merge-base|describe (optionally 'git -C <dir> ...'), gh pr view|diff|list|checks, gh repo view, rg. No shell operators, redirects or substitutions." >&2
+  echo "review-pr is read-only: $1. Allowed: git status|branch|log|diff|show|rev-parse|ls-files|blame|merge-base|describe (optionally 'git -C <dir> ...'), gh pr view|diff|list|checks, gh repo view, rg. No shell operators, redirects, substitutions, quotes or backslashes." >&2
   exit 2
 }
 
@@ -17,9 +19,14 @@ input=$(cat)
 cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null || true)
 [ -n "$cmd" ] || deny "could not read the Bash command"
 
+# Quotes are refused because `read -r -a` keeps them in the tokens while the
+# shell would strip them before running the command: `rg "--pre=sh" x .` passed
+# this check and rg then ran `sh`. Backslashes would let a token be spelled past
+# the option checks the same way.
 case "$cmd" in
-  *';'* | *'|'* | *'&'* | *'>'* | *'<'* | *'`'* | *'$('* | *'${'* | *$'\n'* | *$'\r'*)
-    deny "shell operators, redirects and substitutions are not allowed"
+  *';'* | *'|'* | *'&'* | *'>'* | *'<'* | *'`'* | *'$('* | *'${'* | *$'\n'* | *$'\r'* | \
+    *'"'* | *"'"* | *\\*)
+    deny "shell operators, redirects, substitutions, quotes and backslashes are not allowed"
     ;;
 esac
 

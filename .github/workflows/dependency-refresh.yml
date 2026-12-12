@@ -123,7 +123,12 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git checkout -B chore/dependency-refresh
             git add -A
-            git commit -m "chore(deps): monthly dependency refresh"
+            # An install script from an unreviewed dependency version can plant
+            # .git/hooks/pre-commit or pre-push; those would run here with
+            # GH_TOKEN in the environment. Ignore hooks entirely, and skip
+            # --no-verify on both commands as a second guard.
+            git -c core.hooksPath=/dev/null commit --no-verify \
+              -m "chore(deps): monthly dependency refresh"
             remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
             # A single-branch clone keeps no remote-tracking ref for this
             # branch, and `git fetch <url> <branch>` only writes FETCH_HEAD: a
@@ -131,7 +136,7 @@ jobs:
             # rejects the push whenever it exists. Read the remote SHA and pass
             # it explicitly; an empty value means "the branch must not exist".
             expect="$(git ls-remote --heads "$remote" refs/heads/chore/dependency-refresh | cut -f1)"
-            git push --force-with-lease="refs/heads/chore/dependency-refresh:${expect}" \
+            git push --no-verify --force-with-lease="refs/heads/chore/dependency-refresh:${expect}" \
               "$remote" HEAD:refs/heads/chore/dependency-refresh
             if [ "$(gh pr list --head chore/dependency-refresh --state open --json number -q 'length')" -gt 0 ]; then
               echo "Refresh PR already open."

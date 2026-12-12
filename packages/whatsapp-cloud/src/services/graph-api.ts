@@ -508,7 +508,7 @@ export async function downloadMedia(
       { status: metadataResponse.status, body: errorBody, mediaId },
       'Failed to fetch media metadata'
     );
-    throw new Error(`Graph API media metadata error ${metadataResponse.status}: ${errorBody}`);
+    throw new Error(`Graph API media metadata error ${metadataResponse.status}`);
   }
 
   const metadata = (await metadataResponse.json()) as MediaUrlResponse;
@@ -537,7 +537,7 @@ export async function downloadMedia(
       { status: fileResponse.status, body: errorBody, mediaId },
       'Failed to download media file'
     );
-    throw new Error(`Graph API media download error ${fileResponse.status}: ${errorBody}`);
+    throw new Error(`Graph API media download error ${fileResponse.status}`);
   }
 
   const announced = Number(fileResponse.headers.get('content-length'));

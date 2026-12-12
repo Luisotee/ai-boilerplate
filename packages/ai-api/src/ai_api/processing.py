@@ -211,11 +211,12 @@ async def _parse_pdf_with_llamaparse(file_path: str) -> list[PageContent]:
 
 
 # Docling conversion runs in native code that can't be cancelled from Python.
-# One dedicated thread plus a guard: after a timeout the job is refused until the
-# previous conversion exits, so retries don't stack more unkillable threads and
-# starve the shared default executor (chunking, heartbeats).
+# One dedicated thread: concurrent documents queue behind each other instead of
+# stacking unkillable threads on the shared default executor (chunking,
+# heartbeats). After a timeout the abandoned future is remembered: further
+# conversions are refused (retriably) until it exits.
 _docling_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="docling")
-_docling_inflight: Future | None = None
+_docling_abandoned: Future | None = None
 
 
 async def _parse_pdf_with_docling(file_path: str) -> list[PageContent]:
@@ -252,21 +253,29 @@ async def _parse_pdf_with_docling(file_path: str) -> list[PageContent]:
             pages.append((page_no, doc.export_to_markdown(page_no=page_no)))
         return pages
 
-    global _docling_inflight
-    if _docling_inflight is not None and not _docling_inflight.done():
-        raise RuntimeError(
-            "Docling is still finishing a previous conversion; retry this document later"
-        )
+    # Docling runs on one worker thread, so concurrent documents queue there
+    # rather than fail: the PDF consumer parses two jobs at once, and refusing
+    # the second one as a non-retriable error failed it on the first attempt.
+    # Only a conversion whose caller already timed out is refused, because its
+    # thread still holds the worker; the refusal is a TimeoutError so the
+    # consumer retries it instead of dead-lettering the document.
+    global _docling_abandoned
+    if _docling_abandoned is not None:
+        if not _docling_abandoned.done():
+            raise TimeoutError(
+                "Docling is still finishing a timed-out conversion; retry this document later"
+            )
+        _docling_abandoned = None
     future = _docling_executor.submit(_convert)
-    _docling_inflight = future
     try:
         return await asyncio.wait_for(
             asyncio.wrap_future(future),
             timeout=settings.kb_parse_timeout_seconds,
         )
     except TimeoutError:
-        # The thread keeps running; the next attempt is refused above until it
-        # returns, instead of retrying on top of it.
+        # The thread keeps running; remember it so the next conversion queues
+        # behind it until it returns instead of starting on top of it.
+        _docling_abandoned = future
         logger.error(
             f"Docling conversion timed out after {settings.kb_parse_timeout_seconds}s; "
             "its thread is still running and further conversions are held"

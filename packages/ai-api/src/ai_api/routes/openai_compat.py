@@ -108,9 +108,11 @@ def _auth_limiter() -> RateLimiter | None:
 def _auth_throttled(ip: str, *, hit: bool) -> bool:
     """Test (or record) a failed key check for ``ip``.
 
-    Fails closed: when the limiter storage is unavailable the test reports
-    "throttled", so a forged-key flood cannot become one database lookup per
-    request exactly while Redis is already struggling.
+    A storage failure reports "not throttled". The limiter lives in Redis, so
+    failing closed there could not tell a forged key from a valid one and would
+    answer 429 to every ``/v1`` request (models list included) while Redis is
+    down. Failing open costs one DB lookup per forged key for that window; the
+    router's own per-key route limits still apply to what gets through.
     """
     backend = _auth_limiter()
     if backend is None:
@@ -121,8 +123,8 @@ def _auth_throttled(ip: str, *, hit: bool) -> bool:
             return False
         return not backend.test(AUTH_FAILURE_LIMIT, "v1-auth-fail", ip)
     except Exception:
-        logger.error("/v1 auth throttle unavailable; failing closed", exc_info=True)
-        return True
+        logger.error("/v1 auth throttle unavailable; not throttling", exc_info=True)
+        return False
 
 
 def require_app_key(request: Request, db: Session = Depends(get_db)) -> User:

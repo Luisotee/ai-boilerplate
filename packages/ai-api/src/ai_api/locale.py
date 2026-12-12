@@ -245,6 +245,16 @@ _STRINGS: dict[str, dict[str, str]] = {
             "I have uploaded a document called '{filename}'. It is being processed; "
             "I'll let you know when it's ready."
         ),
+        "document.only_pdf": "Only PDF documents are supported.",
+        "document.not_pdf": "That file is not a PDF.",
+        "document.unreadable": ("I couldn't read the attached document. Please send it again."),
+        "document.chat_pdf_too_large": (
+            "That PDF is too large ({size_mb:.1f} MB). The limit for a PDF sent in chat is "
+            "{max_mb} MB."
+        ),
+        "document.pdf_in_flight": (
+            "A PDF from this chat is still being processed. Send this one once it finishes."
+        ),
         "notice.expired": "Sorry, I couldn't answer your message in time. Please send it again.",
         "location.marker": "[Location: {latitude}, {longitude}]",
         "weather.code.0": "Clear sky",
@@ -710,6 +720,18 @@ _STRINGS: dict[str, dict[str, str]] = {
         "document.ack": (
             "Recebi um documento chamado '{filename}'. Ele está sendo processado; aviso "
             "quando estiver pronto."
+        ),
+        "document.only_pdf": "Só documentos PDF são suportados.",
+        "document.not_pdf": "Esse arquivo não é um PDF.",
+        "document.unreadable": (
+            "Não consegui ler o documento anexado. Envie-o novamente, por favor."
+        ),
+        "document.chat_pdf_too_large": (
+            "Esse PDF é grande demais ({size_mb:.1f} MB). O limite para um PDF enviado no "
+            "chat é {max_mb} MB."
+        ),
+        "document.pdf_in_flight": (
+            "Um PDF deste chat ainda está sendo processado. Envie este quando ele terminar."
         ),
         "notice.expired": (
             "Desculpe, não consegui responder sua mensagem a tempo. Envie-a novamente."

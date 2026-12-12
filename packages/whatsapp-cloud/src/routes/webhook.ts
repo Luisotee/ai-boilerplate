@@ -143,9 +143,23 @@ export async function registerWebhookRoutes(app: FastifyInstance) {
       }
       const body = parseResult.data as WebhookBody;
 
-      // Reserve before acknowledging: with no slot free, a non-2xx makes Meta
-      // retry this batch (a 200 followed by a dropped payload would lose it).
-      if (!reserveWebhookSlot()) {
+      // Status updates and receipts carry no messages, so nothing heavy runs for
+      // them: they take no slot and can never be refused with a 503.
+      const extracted = extractMessages(body);
+      if (extracted.length === 0) {
+        processWebhookMessages(body).catch((error) => {
+          logger.error({ error }, 'Error processing webhook (status update)');
+        });
+        return reply.code(200).send('EVENT_RECEIVED');
+      }
+
+      // A batch holds its slot through downloads, transcription and the AI poll,
+      // so it is bounded globally and per sender (a batch carries one sender in
+      // practice; the first message's phone is the key). Reserve before
+      // acknowledging: with no slot free, a non-2xx makes Meta retry this batch
+      // (a 200 followed by a dropped payload would lose it).
+      const sender = getSenderPhone(extracted[0].message);
+      if (!reserveWebhookSlot(sender)) {
         return reply.code(503).send({ error: 'Busy' });
       }
       // Fire and forget, inside the reserved slot: many signed webhooks can
@@ -154,7 +168,7 @@ export async function registerWebhookRoutes(app: FastifyInstance) {
         .catch((error) => {
           logger.error({ error }, 'Error processing webhook messages');
         })
-        .finally(releaseWebhookSlot);
+        .finally(() => releaseWebhookSlot(sender));
 
       return reply.code(200).send('EVENT_RECEIVED');
     }

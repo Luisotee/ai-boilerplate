@@ -12,6 +12,14 @@ const PHONE_LIKE_RE = /\+?\d(?:[\s().-]?\d){7,14}/g;
 /** Any absolute URL, so its query string (a token can ride there) can go. */
 const URL_RE = /https?:\/\/[^\s"'<>]+/g;
 
+/**
+ * A Telegram bot token in an API URL path: `https://api.telegram.org/bot<id>:<secret>/…`.
+ * Dropping a URL's query does not touch the path, and the id's digits are long
+ * enough for the phone regex to mask only them, leaving the secret after the
+ * colon exposed: the whole token is masked first.
+ */
+const BOT_TOKEN_RE = /\/bot\d+:[A-Za-z0-9_-]+/g;
+
 /** Drop the query and fragment of a URL: `?hub.verify_token=…` never leaves. */
 function stripUrlSecrets(url: string): string {
   const cut = url.search(/[?#]/);
@@ -19,12 +27,16 @@ function stripUrlSecrets(url: string): string {
 }
 
 /**
- * Mask phone-like numbers and URL query strings inside free text. Meta error
- * bodies embed the recipient's phone number, and a webhook verification URL
- * carries `?hub.verify_token=`: neither may reach the Sentry processor.
+ * Mask phone-like numbers, bot tokens and URL query strings inside free text.
+ * Meta error bodies embed the recipient's phone number, a webhook verification
+ * URL carries `?hub.verify_token=`, and Telegram API URLs carry the bot token in
+ * the path: none may reach the Sentry processor.
  */
 function scrubText(text: string): string {
-  return text.replace(URL_RE, (url) => stripUrlSecrets(url)).replace(PHONE_LIKE_RE, '[phone]');
+  return text
+    .replace(BOT_TOKEN_RE, '/bot[token]')
+    .replace(URL_RE, (url) => stripUrlSecrets(url))
+    .replace(PHONE_LIKE_RE, '[phone]');
 }
 
 /**

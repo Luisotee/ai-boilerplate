@@ -15,7 +15,10 @@ from .runtime_config import runtime_config
 # request (see _bounded_tts_text).
 MAX_BASE64_IMAGE_CHARS = (16 * 1024 * 1024 * 4) // 3 + 4096
 MAX_BASE64_DOCUMENT_CHARS = (settings.chat_pdf_max_mb * 1024 * 1024 * 4) // 3 + 4096
-MAX_MESSAGE_CHARS = 32_000
+# A WhatsApp text can reach 65,536 characters (and a long voice-note transcript
+# travels as `message` too): a lower cap turned those into a 422 the clients show
+# as a generic failure. The body limit middleware still bounds the request.
+MAX_MESSAGE_CHARS = 65_536
 
 
 class ImageInput(BaseModel):

@@ -96,6 +96,85 @@ def _location_marker(location) -> str:
     return f"{marker} ({extra})" if extra else marker
 
 
+@dataclasses.dataclass(frozen=True)
+class _ChatPdfPlan:
+    """A chat PDF that passed validation and still needs storing."""
+
+    content: bytes
+    file_hash: str
+
+
+class _ChatPdfRefused(Exception):
+    """A chat-PDF refusal the user reads as a normal reply."""
+
+
+def _plan_chat_pdf(db: Session, chat_request: ChatRequest) -> _ChatPdfPlan | None:
+    """Validate an attached chat PDF before the user's turn is saved.
+
+    Returns the content to store, or ``None`` when the same file is already in
+    this chat and readable: that copy is reused, so re-asking about a PDF costs
+    no parse and the agent reads it from the conversation's knowledge base.
+
+    Raises ``_ChatPdfRefused`` for a file that must not be processed now; the
+    route answers with its message instead of failing after the turn was saved.
+
+    Runs before ``save_message`` on purpose: a 409/413 used to leave the user's
+    question in history with no reply and reach the client as a generic error.
+    """
+    if chat_request.document_mimetype != "application/pdf":
+        raise _ChatPdfRefused(t("document.only_pdf"))
+    try:
+        pdf_content = base64.b64decode(chat_request.document_data)
+    except Exception:
+        raise _ChatPdfRefused(t("document.unreadable"))
+    if not pdf_content.startswith(b"%PDF-"):
+        raise _ChatPdfRefused(t("document.not_pdf"))
+
+    max_size_bytes = settings.chat_pdf_max_mb * 1024 * 1024
+    if len(pdf_content) > max_size_bytes:
+        raise _ChatPdfRefused(
+            t(
+                "document.chat_pdf_too_large",
+                size_mb=len(pdf_content) / 1024 / 1024,
+                max_mb=settings.chat_pdf_max_mb,
+            )
+        )
+
+    file_hash = hashlib.sha256(pdf_content).hexdigest()
+    live = db.query(KnowledgeBaseDocument).filter(
+        KnowledgeBaseDocument.is_conversation_scoped.is_(True),
+        KnowledgeBaseDocument.whatsapp_jid == chat_request.whatsapp_jid,
+        or_(
+            KnowledgeBaseDocument.expires_at.is_(None),
+            KnowledgeBaseDocument.expires_at > func.now(),
+        ),
+    )
+    # A completed copy of this exact file is the one to reuse. Checked before
+    # the in-flight bound: re-asking about a file that needs no parse must not
+    # be refused because some other PDF is still being processed.
+    if (
+        live.filter(
+            KnowledgeBaseDocument.file_hash == file_hash,
+            KnowledgeBaseDocument.status == "completed",
+        ).first()
+        is not None
+    ):
+        logger.info("Reusing an already-processed chat PDF for %s", chat_request.whatsapp_jid)
+        return None
+    # "In flight" means a recent row: a worker killed mid-parse leaves one
+    # 'processing' until the TTL, and that must not lock the chat out for a day.
+    if (
+        live.filter(
+            KnowledgeBaseDocument.status.in_(("queued", "processing")),
+            KnowledgeBaseDocument.created_at
+            > func.now() - timedelta(minutes=CHAT_PDF_INFLIGHT_MINUTES),
+        ).first()
+        is not None
+    ):
+        raise _ChatPdfRefused(t("document.pdf_in_flight"))
+    return _ChatPdfPlan(content=pdf_content, file_hash=file_hash)
+
+
 @functools.lru_cache(maxsize=1)
 def _parse_whitelist(raw: str) -> Whitelist:
     """Parse the comma-separated whitelist, cached by the raw string.
@@ -526,6 +605,18 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
             and chat_request.document_filename is not None
         )
 
+        # Validate an attached PDF before the turn is saved. A refusal is sent as
+        # a normal reply (the clients render a CommandResponse as the answer),
+        # and None means a live copy of the same file is reused: no new document,
+        # the question runs against the copy already in this chat's knowledge base.
+        chat_pdf: _ChatPdfPlan | None = None
+        if has_document:
+            try:
+                chat_pdf = _plan_chat_pdf(db, chat_request)
+            except _ChatPdfRefused as refusal:
+                logger.info("Chat PDF refused for %s: %s", chat_request.whatsapp_jid, refusal)
+                return CommandResponse(is_command=True, response=str(refusal))
+
         # For image messages, store with [Image] marker for history context
         if has_image:
             # Store as [Image: caption] or [Image] for database history
@@ -650,76 +741,16 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                 job_data["image_mimetype"] = images[0]["mimetype"]
                 job_data["has_image"] = "true"
 
-            if has_document:
-                # Only support PDFs for now
-                if chat_request.document_mimetype != "application/pdf":
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Only PDF documents are supported",
-                    )
-
+            if chat_pdf is not None:
                 # Decode and save PDF file
                 doc_id = uuid.uuid4()
                 stored_filename = f"{doc_id}.pdf"
                 file_path = UPLOAD_DIR / stored_filename
+                pdf_content = chat_pdf.content
+                file_size = len(pdf_content)
+                file_hash = chat_pdf.file_hash
 
                 try:
-                    pdf_content = base64.b64decode(chat_request.document_data)
-                    file_size = len(pdf_content)
-
-                    if not pdf_content.startswith(b"%PDF-"):
-                        raise HTTPException(status_code=400, detail="Document is not a PDF")
-
-                    # Check file size limit
-                    # Chat PDFs have their own, lower cap (they travel as base64 JSON)
-                    max_size_bytes = settings.chat_pdf_max_mb * 1024 * 1024
-                    if file_size > max_size_bytes:
-                        raise HTTPException(
-                            status_code=413,
-                            detail=f"Document too large ({file_size / 1024 / 1024:.1f} MB). Maximum: {settings.chat_pdf_max_mb} MB",
-                        )
-
-                    # One chat PDF in flight per conversation, and no re-parse of
-                    # the same file while its copy is still valid: each one spends
-                    # LlamaParse credits and one of the shared PDF worker's parse
-                    # slots, so a single sender must not be able to queue them
-                    # back to back (docs: the PDF queue is shared by every chat).
-                    file_hash = hashlib.sha256(pdf_content).hexdigest()
-                    live = db.query(KnowledgeBaseDocument).filter(
-                        KnowledgeBaseDocument.is_conversation_scoped.is_(True),
-                        KnowledgeBaseDocument.whatsapp_jid == chat_request.whatsapp_jid,
-                        or_(
-                            KnowledgeBaseDocument.expires_at.is_(None),
-                            KnowledgeBaseDocument.expires_at > func.now(),
-                        ),
-                    )
-                    # "In flight" means a recent row: a worker killed mid-parse
-                    # leaves one 'processing' until the TTL, and that must not
-                    # lock the chat out of sending PDFs for a day.
-                    inflight = live.filter(
-                        KnowledgeBaseDocument.status.in_(("queued", "processing")),
-                        KnowledgeBaseDocument.created_at
-                        > func.now() - timedelta(minutes=CHAT_PDF_INFLIGHT_MINUTES),
-                    )
-                    if inflight.first() is not None:
-                        raise HTTPException(
-                            status_code=429,
-                            detail=(
-                                "A PDF from this chat is still being processed. "
-                                "Send this one once it finishes."
-                            ),
-                        )
-                    if live.filter(
-                        KnowledgeBaseDocument.file_hash == file_hash,
-                        # A failed parse left no copy to reuse: let the sender
-                        # retry the same file instead of a 409 for the TTL.
-                        KnowledgeBaseDocument.status != "failed",
-                    ).first():
-                        raise HTTPException(
-                            status_code=409,
-                            detail="This PDF was already processed in this chat.",
-                        )
-
                     with open(file_path, "wb") as f:
                         f.write(pdf_content)
 
@@ -727,8 +758,6 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                         f"Saved conversation PDF to {file_path} ({file_size / 1024:.1f} KB)"
                     )
 
-                except HTTPException:
-                    raise
                 except Exception as e:
                     logger.error(f"Error saving document: {str(e)}", exc_info=True)
                     raise HTTPException(status_code=500, detail="Failed to save document")
