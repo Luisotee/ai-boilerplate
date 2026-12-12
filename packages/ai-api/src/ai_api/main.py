@@ -329,7 +329,7 @@ app.add_middleware(
     BodyLimitMiddleware,
     default_bytes=settings.request_body_limit_mb * 1024 * 1024,
     # Bulk knowledge-base uploads are legitimately much larger than a chat.
-    overrides=(("/knowledge-base/", settings.kb_max_batch_size_mb * 1024 * 1024),),
+    overrides=(("/knowledge-base", settings.kb_max_batch_size_mb * 1024 * 1024),),
 )
 
 # --- Register Routers ---
