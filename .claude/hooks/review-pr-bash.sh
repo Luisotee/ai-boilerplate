@@ -33,7 +33,28 @@ case "$program" in
     if [ "${tokens[$i]:-}" = "-C" ]; then i=$((i + 2)); fi
     sub=${tokens[$i]:-}
     case "$sub" in
-      status | branch | log | diff | show | rev-parse | ls-files | blame | merge-base | describe) ;;
+      branch)
+        # `git branch <name>` creates a ref and -d/-m/-f edit refs: allow only
+        # listing and filtering flags, each with at most its single argument.
+        expect_arg=0
+        for token in "${tokens[@]:$((i + 1))}"; do
+          if [ "$expect_arg" = 1 ]; then
+            expect_arg=0
+            continue
+          fi
+          case "$token" in
+            -a | --all | -r | --remotes | -v | -vv | --verbose | --no-abbrev | \
+              --column | --no-column | --ignore-case | --show-current) ;;
+            --list | -l | --contains | --no-contains | --merged | --no-merged | --points-at)
+              expect_arg=1
+              ;;
+            --format=* | --sort=* | --abbrev=*) ;;
+            -*) deny "git branch option $token is not allowed" ;;
+            *) deny "git branch with a positional argument is not allowed" ;;
+          esac
+        done
+        ;;
+      status | log | diff | show | rev-parse | ls-files | blame | merge-base | describe) ;;
       *) deny "git $sub is not allowed" ;;
     esac
     for token in "${tokens[@]}"; do

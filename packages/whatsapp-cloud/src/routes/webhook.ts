@@ -24,7 +24,7 @@ import { isWhitelisted } from '../utils/whitelist.js';
 import { getLiveWhitelist } from '../services/live-whitelist.js';
 import { phoneToJid } from '../utils/jid.js';
 import { allowUnauthenticatedRequest } from '../utils/unauth-budget.js';
-import { withWebhookSlot } from '../utils/webhook-limits.js';
+import { releaseWebhookSlot, reserveWebhookSlot } from '../utils/webhook-limits.js';
 import { isFirstDelivery } from '../utils/seen-messages.js';
 
 // One whitelisted sender's messages per minute; a human chat stays far below it.
@@ -143,11 +143,18 @@ export async function registerWebhookRoutes(app: FastifyInstance) {
       }
       const body = parseResult.data as WebhookBody;
 
-      // Fire and forget, inside the concurrency bound: many signed webhooks can
+      // Reserve before acknowledging: with no slot free, a non-2xx makes Meta
+      // retry this batch (a 200 followed by a dropped payload would lose it).
+      if (!reserveWebhookSlot()) {
+        return reply.code(503).send({ error: 'Busy' });
+      }
+      // Fire and forget, inside the reserved slot: many signed webhooks can
       // arrive at once and each one holds downloads and an AI poll open.
-      withWebhookSlot(() => processWebhookMessages(body)).catch((error) => {
-        logger.error({ error }, 'Error processing webhook messages');
-      });
+      processWebhookMessages(body)
+        .catch((error) => {
+          logger.error({ error }, 'Error processing webhook messages');
+        })
+        .finally(releaseWebhookSlot);
 
       return reply.code(200).send('EVENT_RECEIVED');
     }

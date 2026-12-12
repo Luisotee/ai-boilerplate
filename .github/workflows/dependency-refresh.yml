@@ -124,14 +124,15 @@ jobs:
             git checkout -B chore/dependency-refresh
             git add -A
             git commit -m "chore(deps): monthly dependency refresh"
-            # The checkout is a single-branch clone, so fetch the branch first:
-            # otherwise --force-with-lease treats the remote ref as
-            # expected-absent and rejects the push when the branch exists.
-            git fetch "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
-              chore/dependency-refresh || true
-            git push --force-with-lease \
-              "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
-              chore/dependency-refresh
+            remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            # A single-branch clone keeps no remote-tracking ref for this
+            # branch, and `git fetch <url> <branch>` only writes FETCH_HEAD: a
+            # bare --force-with-lease then expects the branch to be absent and
+            # rejects the push whenever it exists. Read the remote SHA and pass
+            # it explicitly; an empty value means "the branch must not exist".
+            expect="$(git ls-remote --heads "$remote" refs/heads/chore/dependency-refresh | cut -f1)"
+            git push --force-with-lease="refs/heads/chore/dependency-refresh:${expect}" \
+              "$remote" HEAD:refs/heads/chore/dependency-refresh
             if [ "$(gh pr list --head chore/dependency-refresh --state open --json number -q 'length')" -gt 0 ]; then
               echo "Refresh PR already open."
             else

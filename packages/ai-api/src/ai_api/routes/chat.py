@@ -709,7 +709,12 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                                 "Send this one once it finishes."
                             ),
                         )
-                    if live.filter(KnowledgeBaseDocument.file_hash == file_hash).first():
+                    if live.filter(
+                        KnowledgeBaseDocument.file_hash == file_hash,
+                        # A failed parse left no copy to reuse: let the sender
+                        # retry the same file instead of a 409 for the TTL.
+                        KnowledgeBaseDocument.status != "failed",
+                    ).first():
                         raise HTTPException(
                             status_code=409,
                             detail="This PDF was already processed in this chat.",

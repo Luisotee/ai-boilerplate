@@ -31,7 +31,6 @@ from .delivery import (
 )
 from .manager import (
     ACTIVE_STREAMS_KEY,
-    GROUP_NAME,
     acknowledge_message,
     claim_orphaned_chat_entries,
     forget_consumer_group,
@@ -70,9 +69,19 @@ _index_seeded = False
 #: task; without a gate, enough active identities run agent jobs simultaneously
 #: and saturate the event loop, the DB pool and the LLM budget, starving other
 #: users and the broadcast/PDF consumers sharing the process. Mirrors
-#: ``scheduled_sends/runner.py`` ``AGENT_RUN_CONCURRENCY``: the extra users wait
-#: (their entries stay in Redis) instead of running at once.
+#: ``scheduled_sends/runner.py`` ``AGENT_RUN_CONCURRENCY``. Only the agent run
+#: itself holds a slot: an idle stream waiting on its next entry does not.
 AGENT_RUN_CONCURRENCY = 3
+
+#: The gate above, created on first use (there is one event loop per process).
+_agent_run_gate: "asyncio.Semaphore | None" = None
+
+
+def _agent_gate() -> asyncio.Semaphore:
+    global _agent_run_gate
+    if _agent_run_gate is None:
+        _agent_run_gate = asyncio.Semaphore(AGENT_RUN_CONCURRENCY)
+    return _agent_run_gate
 
 
 def is_scheduled_entry(data: dict) -> bool:
@@ -116,13 +125,15 @@ async def _seed_active_index(redis: Redis) -> None:
 
 async def discover_active_streams(redis: Redis) -> set[str]:
     """
-    User streams that may hold work, read from the active-set index.
+    User streams that hold work, read from the active-set index.
 
     Producers (``manager.add_message_to_stream``, the scheduler) add a member to
     ``streams:active`` on every write, so discovery no longer SCANs the whole
-    keyspace for every identity the bot has ever seen. Each member is
-    re-validated here: one whose stream has neither new nor pending entries is
-    dropped from the set, so it tracks current work.
+    keyspace for every identity the bot has ever seen. Each member is then
+    checked against its consumer group: one with neither pending nor
+    undelivered entries is dropped from the set, so it tracks current work
+    instead of every stream that ever had an entry (entries are acked, never
+    deleted, so the stream length says nothing).
 
     Args:
         redis: Redis client instance
@@ -142,30 +153,9 @@ async def discover_active_streams(redis: Redis) -> set[str]:
 
     for member in members:
         user_id = member.decode() if isinstance(member, bytes) else member
-        stream_key = f"stream:user:{user_id}"
-        try:
-            # Check if stream has pending messages
-            try:
-                info = await redis.xpending(stream_key, GROUP_NAME)
-                if info["pending"] > 0:
-                    active_streams.add(user_id)
-                    continue
-            except Exception:
-                # Consumer group may not exist yet
-                pass
-
-            # Check for new messages
-            messages = await redis.xread(streams={stream_key: "0-0"}, count=1)
-            if messages:
-                active_streams.add(user_id)
-                continue
-        except Exception as e:
-            logger.error(f"Error checking stream {stream_key}: {e}")
-            continue
-
-        # Nothing left on it: drop it from the index (a write re-adds it).
+        # One atomic check-and-prune: True means the stream still has work, or
+        # the check could not run (so keep looking at it).
         if await prune_idle_stream(redis, user_id):
-            # The atomic prune found work after all, or could not run.
             active_streams.add(user_id)
 
     return active_streams
@@ -346,9 +336,11 @@ async def _process_run(redis: Redis, user_id: str, run: list[tuple[str, dict]]) 
                 continue
             pending.append((message_id, data))
         if len(pending) == 1:
-            await _run_entry(redis, user_id, *pending[0])
+            async with _agent_gate():
+                await _run_entry(redis, user_id, *pending[0])
         elif pending:
-            await _process_merged_run(redis, user_id, pending, jobs)
+            async with _agent_gate():
+                await _process_merged_run(redis, user_id, pending, jobs)
     except Exception as run_error:
         logger.error(
             f"Error processing a merged run of {len(run)} jobs for user {user_id}: {run_error}",
@@ -489,7 +481,8 @@ async def _process_entry(redis: Redis, user_id: str, message_id: str, data: dict
     """Run one stream entry and ack it, whatever happens (no infinite retries)."""
     try:
         if is_scheduled_entry(data) or not await _finished_already(redis, message_id, data):
-            await _run_entry(redis, user_id, message_id, data)
+            async with _agent_gate():
+                await _run_entry(redis, user_id, message_id, data)
     except Exception as msg_error:
         logger.error(
             f"Error processing message {message_id} for user {user_id}: {msg_error}",
@@ -689,20 +682,16 @@ async def run_stream_consumer(redis: Redis):
                 # Discover streams with pending messages
                 active_streams = await discover_active_streams(redis)
 
-                # Process each user stream concurrently
-                # But each user's messages are processed sequentially. The gate
-                # bounds how many of those runs execute at once (see
-                # AGENT_RUN_CONCURRENCY); the rest wait for their turn.
+                # Process each user stream concurrently.
+                # Each user's messages are processed sequentially, and the
+                # agent runs themselves are bounded by _agent_gate(); waiting
+                # for a slot never blocks that user's read, so idle streams
+                # don't serialise the tick.
                 if active_streams:
-                    # Convert set to list ONCE for deterministic ordering
                     users_list = list(active_streams)
-                    gate = asyncio.Semaphore(AGENT_RUN_CONCURRENCY)
-
-                    async def _bounded(user_id: str):
-                        async with gate:
-                            return await process_user_stream(redis, user_id, running_flag)
-
-                    tasks = [_bounded(user_id) for user_id in users_list]
+                    tasks = [
+                        process_user_stream(redis, user_id, running_flag) for user_id in users_list
+                    ]
                     # Use return_exceptions=True to prevent one failure from canceling all
                     results = await asyncio.gather(*tasks, return_exceptions=True)
 

@@ -278,14 +278,18 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
         # Compare bytes: compare_digest raises TypeError on a non-ASCII str, which
         # would turn a junk header into a 500 instead of a 401.
         client_ip = request.client.host if request.client else "unknown"
-        if failed_auth_blocked(client_ip):
-            return JSONResponse(
-                status_code=429,
-                content={"detail": "Too many failed authentication attempts"},
-            )
-        if not api_key or not hmac.compare_digest(
+        # A valid key is never throttled: the budget exists to bound *guessing*,
+        # and a shared egress IP must not lock out the legitimate caller that
+        # shares it (the dashboard or another service) for the rest of the minute.
+        key_ok = bool(api_key) and hmac.compare_digest(
             api_key.encode("utf-8"), settings.ai_api_key.encode("utf-8")
-        ):
+        )
+        if not key_ok:
+            if failed_auth_blocked(client_ip):
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many failed authentication attempts"},
+                )
             record_failed_auth(client_ip)
             return JSONResponse(
                 status_code=401,

@@ -179,6 +179,10 @@ async function revokeStoredSession(): Promise<boolean> {
     browser: ['AI Boilerplate', 'Chrome', '131.0.0'],
     markOnlineOnConnect: false,
   });
+  // A close with `loggedOut` means the companion is gone server-side already;
+  // calling logout() then would fail on the closed socket and turn the one
+  // success case into an error.
+  let alreadyLoggedOut = false;
   try {
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(
@@ -193,21 +197,24 @@ async function revokeStoredSession(): Promise<boolean> {
           clearTimeout(timer);
           const status = (update.lastDisconnect?.error as Boom | undefined)?.output?.statusCode;
           // Already logged out server-side: the companion is gone either way.
-          if (status === DisconnectReason.loggedOut) resolve();
-          else reject(update.lastDisconnect?.error ?? new Error('Connection closed'));
+          if (status === DisconnectReason.loggedOut) {
+            alreadyLoggedOut = true;
+            resolve();
+          } else reject(update.lastDisconnect?.error ?? new Error('Connection closed'));
         }
       });
     });
-    await temp.logout();
+    if (!alreadyLoggedOut) await temp.logout();
     return true;
   } catch (err) {
     logger.warn({ err }, 'Could not revoke the WhatsApp session with the stored creds');
+    return false;
+  } finally {
     try {
       temp.end(undefined);
     } catch {
       // already closed
     }
-    return false;
   }
 }
 
@@ -273,7 +280,15 @@ export async function logoutWhatsApp(): Promise<void> {
   if (!revoked) revoked = await revokeStoredSession();
   if (!revoked) {
     // Keep the stored creds: the caller can retry the unlink. Reporting success
-    // would silently leave the companion (and any copied creds) valid.
+    // would silently leave the companion (and any copied creds) valid. Bring the
+    // bot back up on those creds first: the live socket is already gone, and a
+    // failed revocation must not strand it without a connection until a restart.
+    resetReconnectionState();
+    try {
+      await initializeWhatsApp();
+    } catch (err) {
+      logger.error({ err }, 'Could not reopen the WhatsApp session after a failed unlink');
+    }
     throw new Error('WhatsApp did not confirm the logout; the device may still be linked');
   }
 

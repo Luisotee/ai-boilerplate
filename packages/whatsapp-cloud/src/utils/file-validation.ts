@@ -27,13 +27,24 @@ export interface FileValidationResult {
   error?: string;
 }
 
+/**
+ * The bare type of a MIME value: no parameters, lower-cased.
+ *
+ * Platform APIs report parameters (`audio/ogg; codecs=opus` for a WhatsApp
+ * voice note), so comparing the raw header against the allowlist would reject
+ * every voice note.
+ */
+export function normalizeMimeType(mimetype: string): string {
+  return mimetype.split(';')[0]!.trim().toLowerCase();
+}
+
 export function validateMediaFile(
   mimetype: string,
   size: number,
   mediaType: 'image' | 'document' | 'audio' | 'video'
 ): FileValidationResult {
   // Validate type
-  if (!ALLOWED_MIMETYPES[mediaType].includes(mimetype)) {
+  if (!ALLOWED_MIMETYPES[mediaType].includes(normalizeMimeType(mimetype))) {
     return {
       valid: false,
       error: `Invalid file type. Allowed types: ${ALLOWED_MIMETYPES[mediaType].join(', ')}`,

@@ -1,6 +1,9 @@
 /** Reject CR/LF and other control characters: they would start a new vCard line. */
 // eslint-disable-next-line no-control-regex -- rejecting those characters is the point
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+/** Same class, global: `replace` with the non-global regex strips only the first. */
+// eslint-disable-next-line no-control-regex -- rejecting those characters is the point
+const CONTROL_CHAR_RE_GLOBAL = /[\u0000-\u001f\u007f]/g;
 
 /** Escape a value for a vCard 3.0 text property (RFC 2426 §4). */
 function escapeVCardText(value: string): string {
@@ -35,7 +38,7 @@ export function buildVCard(contact: ContactInfo): string {
   const phoneDigits = contact.phone.replace(/\D/g, ''); // Remove non-digits
   // The TEL value is not a text property, but it still must stay on one line.
   lines.push(
-    `TEL;type=CELL;type=VOICE;waid=${phoneDigits}:${contact.phone.replace(CONTROL_CHAR_RE, '')}`
+    `TEL;type=CELL;type=VOICE;waid=${phoneDigits}:${contact.phone.replace(CONTROL_CHAR_RE_GLOBAL, '')}`
   );
 
   // Optional fields
@@ -55,7 +58,9 @@ export function buildVCard(contact: ContactInfo): string {
 /**
  * Validate contact information before building vCard
  */
-export function validateContactInfo(contact: ContactInfo): { valid: boolean; error?: string } {
+export function validateContactInfo(
+  contact: ContactInfo
+): { valid: true } | { valid: false; error: string } {
   if (!contact.name || contact.name.trim().length === 0) {
     return { valid: false, error: 'Contact name is required' };
   }

@@ -3,52 +3,29 @@
  *
  * `POST /webhook` returns 200 immediately and hands the payload to a
  * fire-and-forget task, so without a bound one authorized sender can have any
- * number of downloads, transcriptions and AI polls in flight. Slots cap the
- * concurrent batches; the per-sender one-minute budget caps how many of one
- * sender's messages are admitted at all.
+ * number of downloads, transcriptions and AI polls in flight. A slot is
+ * reserved *before* the 200 is sent: when none is free the route answers 503,
+ * which Meta retries, so a refused batch is delayed instead of being dropped
+ * silently after an acknowledged 200.
  */
 import { logger } from '../logger.js';
 
 const MAX_CONCURRENT_BATCHES = 8;
-const MAX_QUEUED_BATCHES = 32;
 
 let activeBatches = 0;
-const waiters: Array<() => void> = [];
 
-/** Take a processing slot, or false when the queue is full (shed the batch). */
-async function acquireSlot(): Promise<boolean> {
-  if (activeBatches < MAX_CONCURRENT_BATCHES) {
-    activeBatches++;
-    return true;
-  }
-  if (waiters.length >= MAX_QUEUED_BATCHES) {
+/** Reserve a processing slot; false when saturated (the caller refuses the batch). */
+export function reserveWebhookSlot(): boolean {
+  if (activeBatches >= MAX_CONCURRENT_BATCHES) {
+    logger.warn({ active: activeBatches }, 'Webhook processing is saturated; refusing the batch');
     return false;
   }
-  await new Promise<void>((resolve) => waiters.push(resolve));
-  return true; // the releasing batch hands its slot over
+  activeBatches++;
+  return true;
 }
 
-function releaseSlot(): void {
-  const next = waiters.shift();
-  if (next) {
-    next(); // slot transferred; activeBatches stays the same
-    return;
-  }
-  activeBatches--;
-}
-
-/** Run `task` inside a processing slot; skipped (with a log) when saturated. */
-export async function withWebhookSlot(task: () => Promise<void>): Promise<void> {
-  if (!(await acquireSlot())) {
-    logger.warn(
-      { active: activeBatches, queued: waiters.length },
-      'Webhook processing is saturated; dropping a payload'
-    );
-    return;
-  }
-  try {
-    await task();
-  } finally {
-    releaseSlot();
-  }
+/** Hand a reserved slot back once the batch settles. */
+export function releaseWebhookSlot(): void {
+  if (activeBatches > 0) activeBatches--;
+  else logger.warn('Webhook slot released without a reservation');
 }

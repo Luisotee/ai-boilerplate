@@ -495,7 +495,10 @@ class BugReport(Base):
     # 'open' | 'resolved' | 'ignored'
     status = Column(String(16), nullable=False, index=True, default="open")
     category = Column(String(32), nullable=True)
-    title = Column(String(200), nullable=False)
+    # Text, not String(200): the stored value is an encryption envelope, longer
+    # than the plaintext it wraps (see message_crypto). The plaintext cap is
+    # applied by services/bug_reports.py TITLE_MAX.
+    title = Column(Text, nullable=False)
     description = Column(Text, nullable=False, default="")
     # SET NULL: the report outlives a deleted user row (e.g. a /link orphan).
     user_id = Column(
@@ -537,7 +540,9 @@ class GroupTopic(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     block_key = Column(String(64), nullable=False, index=True)
-    subject = Column(String(200), nullable=False)
+    # Text, not String(200): stored as an encryption envelope, longer than the
+    # 200-character plaintext cap in rag/group_topics.py.
+    subject = Column(Text, nullable=False)
     summary = Column(Text, nullable=False)
     start_at = Column(DateTime, nullable=False)
     end_at = Column(DateTime, nullable=False)

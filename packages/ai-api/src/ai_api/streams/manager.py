@@ -59,15 +59,59 @@ ACTIVE_STREAMS_KEY = "streams:active"
 #: Atomic with the producers' XADD+SADD transaction, so an activation written
 #: while discovery prunes is never lost (either it sees the new entry or the
 #: producer re-adds the member afterwards).
+#:
+#: Entries are acked but never deleted, so ``XLEN`` stays non-zero for any
+#: stream that ever had a message: activity comes from the group's pending list
+#: and from whether the stream's last entry is past the group's delivered
+#: cursor. The ``lag`` field is not used: approximate trimming (``XADD MAXLEN``)
+#: can make it negative even while undelivered entries remain.
 _PRUNE_STREAM_LUA = """
-local pending = 0
-local ok, res = pcall(redis.call, 'XPENDING', KEYS[1], ARGV[1])
-if ok and res then pending = res[1] end
-if redis.call('XLEN', KEYS[1]) == 0 and pending == 0 then
+if redis.call('EXISTS', KEYS[1]) == 0 then
   redis.call('SREM', KEYS[2], ARGV[2])
   return 0
 end
-return 1
+local pending = 0
+local ok, res = pcall(redis.call, 'XPENDING', KEYS[1], ARGV[1])
+if ok and res then pending = res[1] end
+if pending and pending > 0 then return 1 end
+
+-- XINFO replies are flat field/value pairs in Lua (RESP2 and RESP3 alike).
+local function field(pairs, wanted)
+  for i = 1, #pairs, 2 do
+    if pairs[i] == wanted then return pairs[i + 1] end
+  end
+  return nil
+end
+
+local gok, groups = pcall(redis.call, 'XINFO', 'GROUPS', KEYS[1])
+if not gok or not groups or #groups == 0 then
+  return 1
+end
+local target = nil
+for _, candidate in ipairs(groups) do
+  if type(candidate) == 'table' and field(candidate, 'name') == ARGV[1] then
+    target = candidate
+    break
+  end
+end
+if not target then return 1 end
+local last_delivered = field(target, 'last-delivered-id')
+if not last_delivered then return 1 end
+
+-- Undelivered = the newest entry sits past the group's delivered cursor.
+local tail = redis.call('XREVRANGE', KEYS[1], '+', '-', 'COUNT', 1)
+if tail[1] and tail[1][1] ~= last_delivered then
+  local am, as = string.match(tail[1][1], '^(%d+)%-(%d+)$')
+  local bm, bs = string.match(last_delivered, '^(%d+)%-(%d+)$')
+  if am and bm then
+    am, as, bm, bs = tonumber(am), tonumber(as), tonumber(bm), tonumber(bs)
+    if am > bm or (am == bm and as > bs) then return 1 end
+  else
+    return 1
+  end
+end
+redis.call('SREM', KEYS[2], ARGV[2])
+return 0
 """
 
 
@@ -103,10 +147,11 @@ async def add_message_to_stream(redis: Redis, user_id: str, job_data: dict) -> s
 
 
 async def prune_idle_stream(redis: Redis, user_id: str) -> bool:
-    """Drop ``user_id`` from the active set once its stream is drained.
+    """Keep ``user_id`` in the active set only while its stream holds work.
 
-    Returns True when the stream still holds something (or the check failed, so
-    the caller should keep looking at it). Atomic, see ``_PRUNE_STREAM_LUA``.
+    Returns True when the stream still has pending or undelivered entries (or
+    the check failed, so the caller should keep looking at it); False once the
+    member was dropped. Atomic, see ``_PRUNE_STREAM_LUA``.
     """
     try:
         kept = await redis.eval(

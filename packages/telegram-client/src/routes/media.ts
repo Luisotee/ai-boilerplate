@@ -3,6 +3,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { isBotReady } from '../services/bot-state.js';
 import * as telegramApi from '../services/telegram-api.js';
 import { resolveChatId, sendErrorResponse } from '../utils/chat-id.js';
+import { validateContactInfo } from '../utils/vcard-builder.js';
 import {
   SendLocationSchema,
   SendContactSchema,
@@ -91,6 +92,17 @@ export async function registerMediaRoutes(app: FastifyInstance) {
       }
       const { phoneNumber, contactName, contactPhone, contactEmail, contactOrg } = request.body;
       try {
+        // Same gate as the two WhatsApp clients: a control character in a field
+        // would inject extra vCard properties into the delivered card.
+        const contactValidation = validateContactInfo({
+          name: contactName,
+          phone: contactPhone,
+          email: contactEmail,
+          organization: contactOrg,
+        });
+        if (!contactValidation.valid) {
+          return reply.code(400).send({ error: contactValidation.error });
+        }
         const chatId = resolveChatId(phoneNumber);
         const messageId = await telegramApi.sendContact(chatId, {
           name: contactName,

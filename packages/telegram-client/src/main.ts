@@ -50,6 +50,11 @@ async function start() {
 
   const isDev = process.env.NODE_ENV !== 'production';
   const app = Fastify({
+    // Per-IP budgets (auth attempts, webhook) key on request.ip. Behind a
+    // same-host reverse proxy every request would look like 127.0.0.1 and share
+    // one global budget, so honour X-Forwarded-For from loopback peers only: a
+    // directly connected remote client can never spoof it.
+    trustProxy: 'loopback',
     logger: {
       level: config.logLevel,
       ...(isDev && {

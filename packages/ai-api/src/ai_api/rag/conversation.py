@@ -434,12 +434,13 @@ def format_transcript(
     """Format stored messages into a readable chronological transcript.
 
     Group user-message ``content`` is already stored prefixed as
-    ``"{sender_name}: {message}"`` (see ``routes/chat.py``), so the sender name
-    is only prepended when the content doesn't already start with it — avoiding a
-    doubled ``"Alice: Alice: ..."``. Assistant lines get ``assistant_label`` (the
-    configurable ``BOT_NAME``). Private user messages have no ``sender_name``;
-    they get ``default_user_label`` as a prefix when one is provided, otherwise
-    the bare content.
+    ``"{sender_name}: {message}"`` (see ``routes/chat.py``), so that prefix is
+    stripped and the line re-emitted under the resolved speaker label — the
+    stored name is never trusted as the label (a sender named like the bot would
+    otherwise pass as one), and the name is not doubled. Assistant lines get
+    ``assistant_label`` (the configurable ``BOT_NAME``). Private user messages
+    have no ``sender_name``; they get ``default_user_label`` as a prefix when one
+    is provided, otherwise the bare content.
 
     Args:
         messages: Messages in chronological order.
@@ -463,9 +464,18 @@ def format_transcript(
 
         raw_name = " ".join((msg.sender_name or "").split())
         name = _file_speaker(raw_name, reserved)
-        if name and not content.lower().startswith(f"{raw_name.lower()}:"):
-            lines.append(f"{prefix}{name}: {content}")
-        elif not name and default_user_label:
+        if name:
+            # Group rows store the sender prefix inside the content. Strip it
+            # before re-emitting the line under the resolved label: otherwise a
+            # sender called "Assistant" (or whatever the bot's label is) leaves
+            # `Assistant: ...` in the transcript, which reads as a bot line —
+            # the exact impersonation ``_file_speaker`` quotes the name to stop.
+            body = content
+            marker = f"{raw_name}:"
+            if raw_name and content[: len(marker)].casefold() == marker.casefold():
+                body = content[len(marker) :].lstrip()
+            lines.append(f"{prefix}{name}: {body}")
+        elif default_user_label:
             lines.append(f"{prefix}{default_user_label}: {content}")
         else:
             lines.append(f"{prefix}{content}")

@@ -152,10 +152,15 @@ export async function findSharedGroups(
   const shared: SharedGroupInfo[] = [];
   for (const groupJid of Object.keys(groups)) {
     if (shared.length >= MAX_SHARED_GROUPS) break;
-    // The fleet snapshot only tells us which groups to ask about. Membership and
-    // the admin role are re-resolved live, because this answer authorizes
-    // posting/scheduling into the group and the snapshot can be up to 60s old
-    // (and survives a missed removal). A failed live lookup drops the group.
+    // The fleet snapshot first narrows the live lookups to plausible candidates:
+    // resolving every fleet group fresh put one round-trip per group (often
+    // hundreds) on the request path. A snapshot hit is then re-resolved live,
+    // because this answer authorizes posting/scheduling into the group and the
+    // snapshot can be up to 60s old (and survives a missed removal). A
+    // snapshot miss is a false negative only, which this module accepts; a
+    // fresh lookup that fails drops the group.
+    const snapshot = groups[groupJid];
+    if (!snapshot || !(await matchingParticipant(sock, snapshot, matcher))) continue;
     const meta = await getGroupMetadataFresh(sock, groupJid, GATE_TIMEOUT_MS);
     if (!meta) continue;
     const participant = await matchingParticipant(sock, meta, matcher);
