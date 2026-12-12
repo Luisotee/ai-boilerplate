@@ -98,22 +98,27 @@ def _location_marker(location) -> str:
 
 @dataclasses.dataclass(frozen=True)
 class _ChatPdfPlan:
-    """A chat PDF that passed validation and still needs storing."""
+    """A chat PDF that passed validation.
 
-    content: bytes
+    ``content`` is None when the same file is already completed in this chat:
+    there is nothing to store and nothing to parse, so the question runs against
+    the existing copy.
+    """
+
     file_hash: str
+    content: bytes | None
 
 
 class _ChatPdfRefused(Exception):
     """A chat-PDF refusal the user reads as a normal reply."""
 
 
-def _plan_chat_pdf(db: Session, chat_request: ChatRequest) -> _ChatPdfPlan | None:
+def _plan_chat_pdf(db: Session, chat_request: ChatRequest) -> _ChatPdfPlan:
     """Validate an attached chat PDF before the user's turn is saved.
 
-    Returns the content to store, or ``None`` when the same file is already in
-    this chat and readable: that copy is reused, so re-asking about a PDF costs
-    no parse and the agent reads it from the conversation's knowledge base.
+    Returns the content to store, or a plan without content when the same file
+    is already in this chat and readable: that copy is reused, so re-asking
+    about a PDF costs no parse.
 
     Raises ``_ChatPdfRefused`` for a file that must not be processed now; the
     route answers with its message instead of failing after the turn was saved.
@@ -160,7 +165,7 @@ def _plan_chat_pdf(db: Session, chat_request: ChatRequest) -> _ChatPdfPlan | Non
         is not None
     ):
         logger.info("Reusing an already-processed chat PDF for %s", chat_request.whatsapp_jid)
-        return None
+        return _ChatPdfPlan(file_hash=file_hash, content=None)
     # "In flight" means a recent row: a worker killed mid-parse leaves one
     # 'processing' until the TTL, and that must not lock the chat out for a day.
     if (
@@ -607,8 +612,9 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
 
         # Validate an attached PDF before the turn is saved. A refusal is sent as
         # a normal reply (the clients render a CommandResponse as the answer),
-        # and None means a live copy of the same file is reused: no new document,
-        # the question runs against the copy already in this chat's knowledge base.
+        # and a plan without content means a live copy of the same file is
+        # reused: no new document, the question runs against the copy already in
+        # this chat's knowledge base.
         chat_pdf: _ChatPdfPlan | None = None
         if has_document:
             try:
@@ -741,7 +747,14 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                 job_data["image_mimetype"] = images[0]["mimetype"]
                 job_data["has_image"] = "true"
 
-            if chat_pdf is not None:
+            if chat_pdf is not None and chat_pdf.content is None:
+                # The same file is already completed in this chat: nothing is
+                # stored or parsed, but the job still says which document it
+                # asks about so the agent is told to search the indexed copy
+                # instead of answering from the filename or stale history.
+                job_data["document_ready"] = "true"
+                job_data["document_filename"] = chat_request.document_filename
+            elif chat_pdf is not None and chat_pdf.content is not None:
                 # Decode and save PDF file
                 doc_id = uuid.uuid4()
                 stored_filename = f"{doc_id}.pdf"
@@ -852,25 +865,23 @@ async def get_job_status(request: Request, job_id: str):
         async with get_redis_client() as redis_client:
             # Infer status from Redis data (job metadata + chunks)
             status = await get_stream_job_status(redis_client, job_id)
-
-            # A finished job's reply is delivered once: by this poll, or by the
-            # worker's push when the job outlived the clients' polling window
-            # (streams/delivery.py). If the push won, or the job was merged into
-            # a later job's reply (a burst), the client sends nothing.
-            delivered_here = fresh_delivery = False
+            metadata = None
             if status in ("complete", "failed"):
                 metadata = await get_job_metadata(redis_client, job_id)
-                winner, fresh_delivery = await claim_delivery_once(redis_client, job_id, "poll")
-                if (metadata and metadata.get("merged_into")) or winner == "push":
+                # A job merged into a later job's reply has nothing of its own:
+                # the client sends nothing. No claim either, since nothing is
+                # delivered from here.
+                if metadata and metadata.get("merged_into"):
                     return JobStatusResponse(
                         job_id=job_id, status="complete", complete=True, silent=True
                     )
-                # Only the poll that created the claim hands the reply over; a
-                # repeat poll of the same finished job must not report a second
-                # delivery to the plugin hooks below.
-                delivered_here = status == "complete"
 
-            # Get chunks
+            # Read the reply before claiming its delivery. Claiming first spent
+            # the one-shot claim before the response was assembled, so any error
+            # after it (a Redis blip on the chunk read, a malformed media entry)
+            # made the client's retry come back silent and the delivered hooks
+            # never see a reply the user did get. Reads deliver nothing, so the
+            # exclusivity with the worker's push is unchanged.
             chunks = await get_job_chunks(redis_client, job_id)
             total_chunks = len(chunks)
 
@@ -890,16 +901,27 @@ async def get_job_status(request: Request, job_id: str):
                 response.full_response = "".join(chunk["content"] for chunk in chunks)
 
             # Images to send after the text (reply_media.py).
-            if status == "complete":
-                metadata = await get_job_metadata(redis_client, job_id)
-                if metadata and metadata.get("media"):
-                    response.media = [JobMedia(**item) for item in metadata["media"]]
+            if status == "complete" and metadata and metadata.get("media"):
+                response.media = [JobMedia(**item) for item in metadata["media"]]
 
             # Surface the agent error from metadata so the client can log it.
-            if status == "failed":
-                metadata = await get_job_metadata(redis_client, job_id)
-                if metadata:
-                    response.error = metadata.get("error")
+            if status == "failed" and metadata:
+                response.error = metadata.get("error")
+
+            # A finished job's reply is delivered once: by this poll, or by the
+            # worker's push when the job outlived the clients' polling window
+            # (streams/delivery.py). If the push won, the client sends nothing.
+            delivered_here = fresh_delivery = False
+            if status in ("complete", "failed"):
+                winner, fresh_delivery = await claim_delivery_once(redis_client, job_id, "poll")
+                if winner == "push":
+                    return JobStatusResponse(
+                        job_id=job_id, status="complete", complete=True, silent=True
+                    )
+                # Only the poll that created the claim hands the reply over; a
+                # repeat poll of the same finished job must not report a second
+                # delivery to the plugin hooks below.
+                delivered_here = status == "complete"
 
             # Tell plugins which reply was actually delivered: exactly one poll
             # creates the delivery claim, so this fires once per job (see

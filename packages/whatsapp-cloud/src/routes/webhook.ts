@@ -153,22 +153,31 @@ export async function registerWebhookRoutes(app: FastifyInstance) {
         return reply.code(200).send('EVENT_RECEIVED');
       }
 
-      // A batch holds its slot through downloads, transcription and the AI poll,
-      // so it is bounded globally and per sender (a batch carries one sender in
-      // practice; the first message's phone is the key). Reserve before
-      // acknowledging: with no slot free, a non-2xx makes Meta retry this batch
-      // (a 200 followed by a dropped payload would lose it).
-      const sender = getSenderPhone(extracted[0].message);
-      if (!reserveWebhookSlot(sender)) {
-        return reply.code(503).send({ error: 'Busy' });
+      // A batch holds its slots through downloads, transcription and the AI poll,
+      // so it is bounded globally and per sender. Reserve one slot per distinct
+      // sender: a payload is not guaranteed to carry a single sender, and the
+      // per-sender cap must not be dodged by mixing a busy phone's message into
+      // a batch that starts with someone else's. Reserve before acknowledging:
+      // with no slot free, a non-2xx makes Meta retry this batch (a 200
+      // followed by a dropped payload would lose it).
+      const senders = [...new Set(extracted.map((item) => getSenderPhone(item.message)))];
+      const reserved: string[] = [];
+      for (const sender of senders) {
+        if (!reserveWebhookSlot(sender)) {
+          for (const held of reserved) releaseWebhookSlot(held);
+          return reply.code(503).send({ error: 'Busy' });
+        }
+        reserved.push(sender);
       }
-      // Fire and forget, inside the reserved slot: many signed webhooks can
+      // Fire and forget, inside the reserved slots: many signed webhooks can
       // arrive at once and each one holds downloads and an AI poll open.
       processWebhookMessages(body)
         .catch((error) => {
           logger.error({ error }, 'Error processing webhook messages');
         })
-        .finally(() => releaseWebhookSlot(sender));
+        .finally(() => {
+          for (const sender of reserved) releaseWebhookSlot(sender);
+        });
 
       return reply.code(200).send('EVENT_RECEIVED');
     }

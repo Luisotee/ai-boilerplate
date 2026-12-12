@@ -241,6 +241,11 @@ _STRINGS: dict[str, dict[str, str]] = {
             "reaction on my message when it's ready (❌ if it fails), and then I can ask "
             "questions about it."
         ),
+        "document.ready_prompt": (
+            "I attached a document called '{filename}' again. It is already indexed in this "
+            "chat's knowledge base: use search_knowledge_base to answer from its content, "
+            "not from its filename or from what was said before."
+        ),
         "document.ack": (
             "I have uploaded a document called '{filename}'. It is being processed; "
             "I'll let you know when it's ready."
@@ -716,6 +721,11 @@ _STRINGS: dict[str, dict[str, str]] = {
             "plano e ainda não é pesquisável. Confirme brevemente: vou ver uma reação ✅ na "
             "minha mensagem quando estiver pronto (❌ se falhar), e então poderei fazer "
             "perguntas sobre ele."
+        ),
+        "document.ready_prompt": (
+            "Anexei novamente um documento chamado '{filename}'. Ele já está indexado na "
+            "base de conhecimento deste chat: use search_knowledge_base para responder a "
+            "partir do conteúdo dele, não do nome do arquivo nem do que foi dito antes."
         ),
         "document.ack": (
             "Recebi um documento chamado '{filename}'. Ele está sendo processado; aviso "

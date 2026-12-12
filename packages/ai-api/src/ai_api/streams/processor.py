@@ -53,6 +53,7 @@ async def process_chat_job_direct(
     image_mimetype: str | None = None,
     has_image: bool = False,
     has_document: bool = False,
+    document_ready: bool = False,
     document_id: str | None = None,
     document_path: str | None = None,
     document_filename: str | None = None,
@@ -89,6 +90,8 @@ async def process_chat_job_direct(
         image_mimetype: Image MIME type if image is attached (optional)
         has_image: Whether this message has an attached image
         has_document: Whether this message has an attached document (PDF)
+        document_ready: Whether the document was already parsed in this chat
+            (reused, no hand-off) and its content is searchable
         document_id: UUID of the document in knowledge base (optional)
         document_path: Path to the document file (optional)
         document_filename: Original filename of the document (optional)
@@ -253,6 +256,13 @@ async def process_chat_job_direct(
                 # it yet: say so, instead of asking it to analyze content it can't
                 # see (which invites a made-up summary).
                 message = t("document.agent_prompt", filename=document_filename)
+
+            elif document_ready:
+                # The same file is already parsed in this chat (routes/chat.py
+                # reused the completed copy): the agent must search it instead of
+                # answering from the filename or from the earlier "not ready"
+                # acknowledgement still in history.
+                message = t("document.ready_prompt", filename=document_filename)
 
             # Step 3: Prepare agent dependencies
             agent_deps = AgentDeps(

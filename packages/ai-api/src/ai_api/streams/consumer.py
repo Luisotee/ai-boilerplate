@@ -214,14 +214,18 @@ async def _read_new_entries(
 
 def _is_mergeable(data: dict) -> bool:
     """Chat jobs that may join a burst run: not scheduled, no PDF (a document
-    job always runs alone, it has its own reply flow), and from a chat client:
-    each ``/v1`` / terminal-chat request waits for its own reply (an absorbed
-    one would answer empty), and they skip the quiet-period wait."""
+    job always runs alone, it has its own reply flow, and a reused document
+    keeps its own indexed-document prompt), and from a chat client: each
+    ``/v1`` / terminal-chat request waits for its own reply (an absorbed one
+    would answer empty), and they skip the quiet-period wait."""
     client_id = data.get(b"client_id")
     jid = data.get(b"whatsapp_jid")
     return (
         not is_scheduled_entry(data)
         and data.get(b"has_document") != b"true"
+        # A reused document keeps its own run so the indexed-document prompt is
+        # the message for this job instead of a substring of a merged burst.
+        and data.get(b"document_ready") != b"true"
         and delivers_through_chat_client(
             client_id.decode("utf-8", "replace") if client_id else None,
             jid.decode("utf-8", "replace") if jid else None,
@@ -586,6 +590,9 @@ def _job_kwargs(message_id: str, data: dict) -> dict:
 
     # Optional document fields
     has_document = _safe_decode(data.get(b"has_document", b""), "false") == "true"
+    # Same file already parsed in this chat: no hand-off, but the run still
+    # needs to know the document is searchable.
+    document_ready = _safe_decode(data.get(b"document_ready", b""), "false") == "true"
 
     # Optional group-admin flag (absent = unknown, treated as not admin)
     is_group_admin_raw = _safe_decode(data.get(b"is_group_admin"))
@@ -609,10 +616,11 @@ def _job_kwargs(message_id: str, data: dict) -> dict:
         "image_mimetype": image_mimetype,
         "has_image": has_image,
         "has_document": has_document,
+        "document_ready": document_ready,
         "document_id": _safe_decode(data.get(b"document_id")) if has_document else None,
         "document_path": _safe_decode(data.get(b"document_path")) if has_document else None,
         "document_filename": (
-            _safe_decode(data.get(b"document_filename")) if has_document else None
+            _safe_decode(data.get(b"document_filename")) if has_document or document_ready else None
         ),
         # Sender name (group attribution) and client id (multi-client routing)
         "sender_name": _safe_decode(data.get(b"sender_name")),
