@@ -221,7 +221,7 @@ def file_report(
 
     Runs in the agent run's session; the user-row lock is held until the commit.
     """
-    from ..message_crypto import encrypt_context
+    from ..message_crypto import encrypt_context, encrypt_text
 
     _lock_user(db, user_id)
     cap = int(runtime_config.get("bug_reports_per_user_per_hour"))
@@ -230,8 +230,10 @@ def file_report(
     report = BugReport(
         source=source,
         category=category,
-        title=_truncate(title.strip() or "Untitled report", TITLE_MAX),
-        description=_truncate(description.strip(), DESCRIPTION_MAX),
+        # The agent writes both from the conversation, so they are chat content
+        # and are encrypted like ``context`` and ``error_detail`` on the same row.
+        title=encrypt_text(_truncate(title.strip() or "Untitled report", TITLE_MAX)),
+        description=encrypt_text(_truncate(description.strip(), DESCRIPTION_MAX)),
         user_id=user_id,
         whatsapp_jid=whatsapp_jid,
         client_id=client_id,
@@ -260,6 +262,10 @@ def _record(db: Session, fp: str, fields: dict) -> None:
         "user_id": user_id,
         "context": encrypt_context(snapshot_context(db, user_id)),
         "error_detail": encrypt_text(fields.get("error_detail")),
+        # Title and description describe the conversation (the agent writes
+        # them from it), so they get the same at-rest treatment as the rest.
+        "title": encrypt_text(fields.get("title")),
+        "description": encrypt_text(fields.get("description")),
         "fingerprint": fp,
         "occurrences": 1,
         "created_at": now,

@@ -16,7 +16,13 @@ from ..embeddings import create_embedding_service
 from ..formatting import markdown_to_whatsapp, render_reply
 from ..locale import t
 from ..logger import logger
-from ..plugins import ReplyDraft, reply_postprocessors, run_deps_extenders
+from ..plugins import (
+    ReplyDraft,
+    TextCheck,
+    reply_postprocessors,
+    run_deps_extenders,
+    run_generated_text_checks,
+)
 from ..queue.connection import get_redis_client
 from ..queue.utils import delete_job_image, get_job_images, save_job_chunk, set_job_metadata
 from ..reply_media import ReplyMedia, collect_reply_media, history_lines_for
@@ -423,6 +429,23 @@ async def process_chat_job_direct(
                     # the draft from before it ran.
                     logger.error(f"[Job {job_id}] Reply post-processor failed", exc_info=True)
             full_response = draft.text
+            # A plugin checks the final text against this run's real tool
+            # returns. Core only logs here: a written reply must still reach
+            # the user, and a plugin that wants to change it registers a reply
+            # post-processor (they ran above). A problem on the scheduled-send
+            # path, which has no post-processor, does reject and rewrite the text.
+            text_problems = run_generated_text_checks(
+                TextCheck(
+                    text=full_response,
+                    surface="reply",
+                    tool_returns=list(agent_deps.tool_returns),
+                    deps=agent_deps,
+                )
+            )
+            if text_problems:
+                logger.warning(
+                    f"[Job {job_id}] Generated-text check reported: {'; '.join(text_problems)}"
+                )
             # ReplyMedia is frozen: rebuild it with the post-processed media and
             # re-derive history lines, so saved history says what actually went.
             reply_media = dataclasses.replace(

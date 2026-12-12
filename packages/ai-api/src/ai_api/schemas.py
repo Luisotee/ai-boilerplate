@@ -3,9 +3,23 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from .config import settings
+
+# Pydantic-level ceilings, enforced before base64 decode. Base64 is ~4/3 the
+# raw size, so these derive from the raw caps the chat clients apply (16 MB per
+# image, CHAT_PDF_MAX_MB per chat PDF) and the TTS text cap. They are read once
+# at import; a runtime change to CHAT_PDF_MAX_MB is still enforced server-side
+# in routes/chat.py, these only bound what is accepted into memory.
+MAX_BASE64_IMAGE_CHARS = (16 * 1024 * 1024 * 4) // 3 + 4096
+MAX_BASE64_DOCUMENT_CHARS = (settings.chat_pdf_max_mb * 1024 * 1024 * 4) // 3 + 4096
+MAX_MESSAGE_CHARS = 32_000
+MAX_TTS_TEXT_CHARS = settings.tts_max_text_length
+
 
 class ImageInput(BaseModel):
-    data: str = Field(..., description="Base64-encoded image data")
+    data: str = Field(
+        ..., max_length=MAX_BASE64_IMAGE_CHARS, description="Base64-encoded image data"
+    )
     mimetype: str = Field(..., description="Image MIME type (e.g., image/jpeg)")
 
 
@@ -20,7 +34,7 @@ class LocationData(BaseModel):
 
 class ChatRequest(BaseModel):
     whatsapp_jid: str = Field(..., description="User's WhatsApp JID")
-    message: str = Field(..., description="User's message text")
+    message: str = Field(..., max_length=MAX_MESSAGE_CHARS, description="User's message text")
     conversation_type: Literal["private", "group"] = Field(
         ..., description="Conversation type (private or group)"
     )
@@ -31,7 +45,9 @@ class ChatRequest(BaseModel):
         description="Display name of the conversation (contact's pushName, or group subject)",
     )
     whatsapp_message_id: str | None = Field(None, description="WhatsApp message ID for reactions")
-    image_data: str | None = Field(None, description="Base64-encoded image data for vision")
+    image_data: str | None = Field(
+        None, max_length=MAX_BASE64_IMAGE_CHARS, description="Base64-encoded image data for vision"
+    )
     image_mimetype: str | None = Field(None, description="Image MIME type (e.g., image/jpeg)")
     images: list[ImageInput] | None = Field(
         None,
@@ -39,7 +55,9 @@ class ChatRequest(BaseModel):
         description="Several images sent together (an album), answered in one run; "
         "added after image_data when both are set",
     )
-    document_data: str | None = Field(None, description="Base64-encoded PDF document data")
+    document_data: str | None = Field(
+        None, max_length=MAX_BASE64_DOCUMENT_CHARS, description="Base64-encoded PDF document data"
+    )
     document_mimetype: str | None = Field(
         None, description="Document MIME type (e.g., application/pdf)"
     )
@@ -166,7 +184,7 @@ class TranscribeResponse(BaseModel):
 class TTSRequest(BaseModel):
     """Text-to-speech synthesis request"""
 
-    text: str = Field(..., description="Text to convert to speech")
+    text: str = Field(..., max_length=MAX_TTS_TEXT_CHARS, description="Text to convert to speech")
     whatsapp_jid: str | None = Field(
         None, description="Optional JID to fetch user language preferences"
     )

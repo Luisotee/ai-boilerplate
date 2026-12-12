@@ -76,7 +76,7 @@ export const config = {
   logLevel: process.env.LOG_LEVEL || 'info',
   server: {
     port: parseInt(process.env.TELEGRAM_PORT || '3003', 10),
-    host: process.env.TELEGRAM_HOST || '0.0.0.0',
+    host: process.env.TELEGRAM_HOST || '127.0.0.1',
   },
   // Security
   telegramApiKey: process.env.TELEGRAM_API_KEY || process.env.WHATSAPP_API_KEY || '',

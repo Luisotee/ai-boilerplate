@@ -7,6 +7,9 @@ const DELIMITER_LINE_RE = /^---\s*$/;
 const FENCE_RE = /^```/;
 const HARD_CAP = 10;
 const DEFAULT_MAX_CHUNKS = 5;
+// A runaway model reply is truncated to this many 4096-char messages before any
+// splitting, bounding both the sends and the per-chunk string copying.
+const MAX_TOTAL_CHUNKS = 20;
 
 /**
  * Telegram's `sendMessage` hard limit: 1-4096 characters after entities are
@@ -80,16 +83,18 @@ export function splitResponseIntoBursts(text: string, options: SplitOptions = {}
   const safeMax =
     typeof rawMax === 'number' && Number.isFinite(rawMax) ? rawMax : DEFAULT_MAX_CHUNKS;
   const maxChunks = Math.max(1, Math.min(safeMax, HARD_CAP));
+  const maxTotalChars = MAX_TOTAL_CHUNKS * MAX_MESSAGE_CHARS;
+  const bounded = text.length > maxTotalChars ? `${text.slice(0, maxTotalChars - 1)}…` : text;
 
   // The length cap applies on EVERY path, including `disabled`. Bursting is
   // turned off for groups, which is exactly where a long answer used to be
   // returned as one over-limit chunk and rejected wholesale by Telegram.
-  if (disabled) return splitByLength(stripSplitDelimiters(text));
-  if (!text.trim()) return [text];
+  if (disabled) return splitByLength(stripSplitDelimiters(bounded));
+  if (!bounded.trim()) return [bounded];
 
-  const { lines, boundaries } = parseDelimiterLines(text);
+  const { lines, boundaries } = parseDelimiterLines(bounded);
 
-  if (boundaries.length === 0) return splitByLength(text);
+  if (boundaries.length === 0) return splitByLength(bounded);
 
   const parts: string[] = [];
   let start = 0;
@@ -101,7 +106,7 @@ export function splitResponseIntoBursts(text: string, options: SplitOptions = {}
 
   const nonEmpty = parts.map((p) => p.trim()).filter((p) => p.length > 0);
 
-  if (nonEmpty.length <= 1) return splitByLength(stripSplitDelimiters(text));
+  if (nonEmpty.length <= 1) return splitByLength(stripSplitDelimiters(bounded));
 
   // Note the tail merge below can produce an over-long chunk even when every
   // individual part fit, so the length pass has to run after it, not before.

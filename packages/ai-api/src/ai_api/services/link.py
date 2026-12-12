@@ -200,6 +200,23 @@ async def _restore_code(redis: Redis, code: str, payload: str) -> None:
     await redis.set(_CODE_KEY.format(code=code), payload, nx=True, ex=LINK_CODE_TTL_SECONDS)
 
 
+async def revoke_pending_link_code(redis: Redis, user_id: str) -> None:
+    """Drop any pending link code minted by ``user_id`` (code and reverse index).
+
+    A merge or an unlink must kill codes minted before it: they are blocked by
+    the "already linked" guard only while the link stands, so a code that
+    outlives the link becomes a fresh binding credential without a new code.
+    """
+    try:
+        raw = await redis.get(_USER_KEY.format(user_id=user_id))
+        if raw:
+            code = raw.decode() if isinstance(raw, bytes) else raw
+            await redis.delete(_CODE_KEY.format(code=code))
+        await redis.delete(_USER_KEY.format(user_id=user_id))
+    except Exception:
+        logger.warning(f"Could not revoke a pending link code for {user_id}", exc_info=True)
+
+
 def _invalid_code_result() -> LinkResult:
     return LinkResult(
         success=False,
@@ -280,7 +297,9 @@ async def _consume_link_code(
             return _invalid_code_result()
         result = _merge_web_user(db, web_user, kept)
         if result.success:
-            await redis.delete(_USER_KEY.format(user_id=source_user_id))
+            # Neither row's pre-link code may outlive the new link.
+            await revoke_pending_link_code(redis, source_user_id)
+            await revoke_pending_link_code(redis, current_user_id)
         else:
             await _restore_code(redis, code, payload)
         return result
@@ -342,8 +361,11 @@ async def _consume_link_code(
             message=t("link.failed"),
         )
 
-    # Clean up Redis state (the code itself was taken by `_claim_code`).
-    await redis.delete(_USER_KEY.format(user_id=source_user_id))
+    # Clean up Redis state (the code itself was taken by `_claim_code`), and
+    # revoke any code either row minted before the merge: it would otherwise be
+    # redeemable again as soon as a later /unlink clears the new binding.
+    await revoke_pending_link_code(redis, source_user_id)
+    await revoke_pending_link_code(redis, current_user_id)
 
     logger.info(
         f"Linked identities: whatsapp={whatsapp_user.whatsapp_jid} "
@@ -421,6 +443,10 @@ async def link_command_reply(
         if unlink_result.db_error:
             return t("unlink.failed")
         if unlink_result.cleared:
+            # Revoke codes minted before the unlink: with telegram_jid cleared,
+            # a still-live code would bind an account without a fresh request.
+            async with open_redis() as redis:
+                await revoke_pending_link_code(redis, str(user.id))
             return t("unlink.done")
         return t("unlink.none")
 

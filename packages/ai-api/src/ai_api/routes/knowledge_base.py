@@ -28,6 +28,12 @@ async def _save_upload(file: UploadFile, file_path: Path) -> str:
     """Stream an upload to disk and return its SHA-256 hex digest."""
     sha256 = hashlib.sha256()
     await file.seek(0)
+    # The name and declared content type prove nothing: refuse bytes that are not
+    # a PDF before they reach the parser (Docling sniffs images by content).
+    header = await file.read(5)
+    if header != b"%PDF-":
+        raise HTTPException(status_code=400, detail="File is not a PDF")
+    await file.seek(0)
     with open(file_path, "wb") as f:
         while chunk := await file.read(_CHUNK_SIZE):
             sha256.update(chunk)

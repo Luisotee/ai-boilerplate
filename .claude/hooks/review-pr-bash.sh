@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# PreToolUse guard for the read-only review-pr subagent (.claude/agents/review-pr.md).
+#
+# The reviewer reads untrusted PR text (diff, title, comments). This hook makes
+# "read-only" enforced rather than promised: only an allowlist of read-only
+# git/gh commands runs, and shell operators, redirects and substitutions are
+# refused, so injected instructions cannot write files, reach the network or
+# read secrets. Exit 2 blocks the call and feeds stderr back to the agent.
+set -euo pipefail
+
+deny() {
+  echo "review-pr is read-only: $1. Allowed: git status|branch|log|diff|show|rev-parse|ls-files|blame|merge-base|describe (optionally 'git -C <dir> ...'), gh pr view|diff|list|checks, gh repo view, rg. No shell operators, redirects or substitutions." >&2
+  exit 2
+}
+
+input=$(cat)
+cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null || true)
+[ -n "$cmd" ] || deny "could not read the Bash command"
+
+case "$cmd" in
+  *';'* | *'|'* | *'&'* | *'>'* | *'<'* | *'`'* | *'$('* | *'${'* | *$'\n'* | *$'\r'*)
+    deny "shell operators, redirects and substitutions are not allowed"
+    ;;
+esac
+
+read -r -a tokens <<<"$cmd"
+[ "${#tokens[@]}" -gt 0 ] || deny "empty command"
+program=${tokens[0]}
+
+case "$program" in
+  git)
+    i=1
+    if [ "${tokens[$i]:-}" = "-C" ]; then i=$((i + 2)); fi
+    sub=${tokens[$i]:-}
+    case "$sub" in
+      status | branch | log | diff | show | rev-parse | ls-files | blame | merge-base | describe) ;;
+      *) deny "git $sub is not allowed" ;;
+    esac
+    for token in "${tokens[@]}"; do
+      case "$token" in
+        -c | -c=* | --output | --output=* | -O | --ext-diff)
+          deny "git option $token is not allowed"
+          ;;
+      esac
+    done
+    ;;
+  gh)
+    case "${tokens[1]:-}" in
+      pr)
+        case "${tokens[2]:-}" in
+          view | diff | list | checks) ;;
+          *) deny "gh pr ${tokens[2]:-} is not allowed" ;;
+        esac
+        ;;
+      repo)
+        [ "${tokens[2]:-}" = "view" ] || deny "gh repo ${tokens[2]:-} is not allowed"
+        ;;
+      *) deny "gh ${tokens[1]:-} is not allowed" ;;
+    esac
+    ;;
+  rg | grep)
+    # `rg --pre <program>` runs that program for every file: a way out of the
+    # read-only allowlist that shell-operator checks cannot see.
+    for token in "${tokens[@]}"; do
+      case "$token" in
+        --pre | --pre=*) deny "rg --pre is not allowed" ;;
+      esac
+    done
+    ;;
+  *) deny "$program is not allowed" ;;
+esac
+
+exit 0

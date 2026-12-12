@@ -219,6 +219,11 @@ class Settings(BaseSettings):
     kb_upload_dir: str = "/tmp/knowledge_base"
     kb_max_file_size_mb: int = 50
     kb_max_batch_size_mb: int = 500
+    # Largest request body accepted before parsing, in MB. Sits above a full
+    # Telegram album (10 images capped at 10 MB, base64) and a chat PDF, and
+    # keeps the JSON/multipart parsers from buffering an unbounded body.
+    # Knowledge-base uploads use KB_MAX_BATCH_SIZE_MB instead (body_limit.py).
+    request_body_limit_mb: int = Field(192, ge=1)
     # Chat PDFs (conversation-scoped only; the KB never uses these). Largest PDF
     # a chat may send, in MB: the chat clients read it too (CHAT_PDF_MAX_MB) and
     # refuse a bigger file before sending it, the AI API refuses it again. Lower

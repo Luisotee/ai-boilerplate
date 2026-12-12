@@ -4,7 +4,7 @@ Loaded when working in `scheduled_sends/`. Also relevant to `routes/scheduled_se
 
 ## `BOT` plugin hooks in this folder
 
-With `BOT` set: `runner.prepare_run` calls the registered `system_send.prepare` (the plugin owns the run and it returns `DELIVERING`) and `region_provider.assign` (fresh session, closed); `opt_out.can_reach` asks every provider per `send.regions` entry; `agent_run.generate_text` runs `deps_extender` with `{scheduled_send_run_id, region}` job ext and `problems()` appends each `scheduled_send_text_check` finding; `routes/scheduled_sends.py`'s weekly recap returns the first non-None `weekly_recap_summary`. Core `regions` stay empty until a2. Full API: `docs/plugins.md`.
+With `BOT` set: `runner.prepare_run` calls the registered `system_send.prepare` (the plugin owns the run and it returns `DELIVERING`) and `region_provider.assign` (fresh session, closed); `opt_out.can_reach` asks every provider per `send.regions` entry; `agent_run.generate_text` runs `deps_extender` with `{scheduled_send_run_id, region}` job ext and `problems()` appends each `scheduled_send_text_check` and `generated_text_check` finding; `routes/scheduled_sends.py`'s weekly recap returns the first non-None `weekly_recap_summary`. Core `regions` stay empty until a2. Full API: `docs/plugins.md`.
 
 An operator schedules a **fixed text** or a **prompt for the agent**, once or recurring, to an audience. Every run is delivered as an ordinary **broadcast** (`services/CLAUDE.md` "Broadcasts"), so pacing, the shared 24 h Baileys cap, the send window, the Redis lease, the claims and the `unknown` rule are the broadcast consumer's, unchanged.
 

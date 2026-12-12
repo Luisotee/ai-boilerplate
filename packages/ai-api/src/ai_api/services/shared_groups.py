@@ -45,9 +45,13 @@ from ..whatsapp.client import SharedGroup
 #: Concurrent live membership lookups against the chat client.
 _LIVE_CHECK_CONCURRENCY = 5
 
-#: Bound on the derived list, mirroring the bound applied to the Baileys lookup —
-#: an unbounded list would grow into the agent's context window.
+#: Bound on the shared-group list, for both platforms: an unbounded list grows
+#: into the agent's context window (WhatsApp allows ~1024 groups per user).
+#: Telegram's derived list is capped in SQL; the Baileys lookup is capped in
+#: ``resolve_shared_groups``.
 MAX_DERIVED_GROUPS = 50
+
+MAX_SHARED_GROUPS = MAX_DERIVED_GROUPS
 
 
 def telegram_identity(user: User) -> str | None:
@@ -181,11 +185,14 @@ async def resolve_shared_groups(deps, user: User) -> list[SharedGroup]:
         return []
     # A Baileys user's whatsapp_jid may be a phone JID or a LID; the client
     # matches each identifier within its own namespace.
-    return await deps.whatsapp_client.get_shared_groups(
+    groups = await deps.whatsapp_client.get_shared_groups(
         jid=user.whatsapp_jid,
         lid=user.whatsapp_lid,
         phone=user.phone,
     )
+    # The client caps its own answer too; this keeps the bound true even when
+    # it is an older client (or a different deployment) that does not.
+    return groups[:MAX_SHARED_GROUPS]
 
 
 def match_shared_group(

@@ -11,6 +11,7 @@ from ...rag.conversation import (
 )
 from ...rag.group_topics import format_topic_results, search_group_topics
 from ...rag.knowledge_base import (
+    MAX_QUERY_CHARS,
     format_knowledge_base_results,
 )
 from ...rag.knowledge_base import (
@@ -40,6 +41,10 @@ async def search_conversation_history(ctx: RunContext[AgentDeps], search_query: 
     logger.info("=" * 80)
 
     deps = ctx.deps
+
+    # A model-generated query is untrusted; bound it before the embedding call
+    # and the SQL (search_knowledge_base bounds it again).
+    search_query = search_query[:MAX_QUERY_CHARS]
 
     # Check if semantic search dependencies are available
     if not deps.embedding_service:
@@ -97,14 +102,14 @@ async def search_conversation_history(ctx: RunContext[AgentDeps], search_query: 
         # Format results with context using pure function
         formatted_results = format_conversation_results(messages)
 
-        # Log detailed results for debugging
+        # Log only sizes and scores: the retrieved text is decrypted conversation
+        # content, and INFO goes unredacted to stdout and every log shipper.
         logger.info(f"Conversation RAG returned {len(messages)} results:")
         for i, msg in enumerate(messages, 1):
             logger.info(f"  [{i}] Similarity: {msg.get('similarity_score', 'N/A'):.3f}")
-            logger.info(f"      Full content: {len(msg['matched_message'].content or '')} chars")
+            logger.info(f"      Content length: {len(msg['matched_message'].content or '')} chars")
 
         logger.info(f"Formatted results length: {len(formatted_results)} characters")
-        logger.info(f"Full formatted results:\n{formatted_results}")
 
         logger.info("=" * 80)
         logger.info("✅ TOOL RETURNING: search_conversation_history")
@@ -148,6 +153,10 @@ async def search_knowledge_base(ctx: RunContext[AgentDeps], search_query: str) -
 
     deps = ctx.deps
 
+    # A model-generated query is untrusted; bound it before the embedding call
+    # and the SQL (search_knowledge_base bounds it again).
+    search_query = search_query[:MAX_QUERY_CHARS]
+
     # Check if knowledge base dependencies are available
     if not deps.embedding_service:
         return (
@@ -188,6 +197,8 @@ async def search_knowledge_base(ctx: RunContext[AgentDeps], search_query: str) -
         formatted_results = format_knowledge_base_results(results)
 
         # Log detailed results for debugging
+        # Counts, lengths and scores only: chunk text is decrypted document
+        # content, and INFO goes unredacted to stdout and every log shipper.
         logger.info(f"Knowledge Base RAG returned {len(results)} results:")
         for i, result in enumerate(results, 1):
             chunk = result["chunk"]
@@ -197,19 +208,20 @@ async def search_knowledge_base(ctx: RunContext[AgentDeps], search_query: str) -
                 f"  [{i}] Document: {doc['original_filename']} | "
                 f"Similarity: {similarity:.3f} | "
                 f"Page: {chunk.get('page_number', 'N/A')} | "
-                f"Tokens: {chunk.get('token_count', 'N/A')}"
+                f"Tokens: {chunk.get('token_count', 'N/A')} | "
+                f"Chars: {len(chunk['content'] or '')}"
             )
-            logger.info(f"      Raw content (before cleaning):\n{chunk['content']}")
 
         logger.info(f"Formatted results length: {len(formatted_results)} characters")
-        logger.info(f"Full formatted results (after cleaning):\n{formatted_results}")
 
         logger.info("=" * 80)
         logger.info("✅ TOOL RETURNING: search_knowledge_base")
         logger.info(f"   Returning {len(formatted_results)} characters to agent")
         logger.info("=" * 80)
 
-        return formatted_results
+        # Retrieved document text can carry instruction-like content (a group
+        # member's PDF, say); wrap it like the conversation-search results.
+        return untrusted_chat_content(formatted_results)
 
     except Exception as e:
         safe_rollback(ctx.deps.db)

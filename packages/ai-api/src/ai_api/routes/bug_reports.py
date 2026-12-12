@@ -32,12 +32,14 @@ _STATUSES: tuple[str, ...] = ("open", "resolved", "ignored")
 
 
 def _summary_fields(report: BugReport, user_name: str | None) -> dict:
+    from ..message_crypto import decrypt_text
+
     return {
         "id": str(report.id),
         "source": report.source,
         "status": report.status,
         "category": report.category,
-        "title": report.title,
+        "title": decrypt_text(report.title) or "",
         "whatsapp_jid": report.whatsapp_jid,
         "user_name": user_name,
         "client_id": report.client_id,
@@ -55,7 +57,7 @@ def _detail(report: BugReport, user_name: str | None) -> BugReportDetail:
 
     return BugReportDetail(
         **_summary_fields(report, user_name),
-        description=report.description or "",
+        description=decrypt_text(report.description) or "",
         job_id=report.job_id,
         document_id=report.document_id,
         models=report.models,

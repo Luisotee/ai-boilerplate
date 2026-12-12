@@ -71,10 +71,10 @@ describe('validateRequiredEnv', () => {
     ).not.toThrow();
   });
 
-  it('passes when TELEGRAM_PUBLIC_WEBHOOK_URL is empty regardless of webhook secret (local dev)', () => {
+  it('throws in webhook mode without a secret even when the public URL is empty', () => {
     expect(() =>
       validateRequiredEnv(makeConfig({ publicWebhookUrl: '', webhookSecret: '' }))
-    ).not.toThrow();
+    ).toThrow(/TELEGRAM_WEBHOOK_SECRET/);
   });
 
   it('throws on an unknown TELEGRAM_MODE', () => {

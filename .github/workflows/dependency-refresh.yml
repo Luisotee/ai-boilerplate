@@ -26,7 +26,13 @@ jobs:
     name: Refresh lockfiles
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     steps:
+      # No token in .git/config: the steps below run install and build scripts
+      # of newly resolved, unreviewed package versions, and a persisted
+      # contents:write token would be readable by them. The token is passed only
+      # to the final publish step, through its own `env`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -51,6 +57,42 @@ jobs:
       - name: Reinstall after refresh
         run: pnpm install --no-frozen-lockfile
 
+      # A digest pin never moves on its own, so without this step the Docker base
+      # images in packages/ai-api/Dockerfile would stay frozen forever (a
+      # security rebuild of python or uv would never reach a deployment).
+      # `imagetools inspect` reads the registry's manifest list without pulling.
+      # Non-fatal: a registry hiccup must not block the lockfile PR; the warning
+      # annotation still shows up in the run.
+      - name: Refresh pinned base-image digests
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          digest_of() {
+            docker buildx imagetools inspect "$1" --format '{{json .Manifest.Digest}}' | tr -d '"'
+          }
+          pin() {
+            python3 - "$1" "$2" "$3" <<'PY'
+          import re
+          import sys
+
+          path, ref, digest = sys.argv[1:4]
+          # The reference may already carry a digest; replace it in place.
+          pattern = re.compile(r"(?<![\w./-])" + re.escape(ref) + r"(?:@sha256:[0-9a-f]{64})?")
+          with open(path, encoding="utf-8") as handle:
+              text = handle.read()
+          updated, count = pattern.subn(ref + "@" + digest, text)
+          if count == 0:
+              sys.exit(f"no reference to {ref} in {path}")
+          with open(path, "w", encoding="utf-8") as handle:
+              handle.write(updated)
+          print(f"{path}: {count} reference(s) to {ref} now at {digest}")
+          PY
+          }
+          pin packages/ai-api/Dockerfile python:3.11-slim-trixie \
+            "$(digest_of python:3.11-slim-trixie)"
+          pin packages/ai-api/Dockerfile ghcr.io/astral-sh/uv:0.13.15 \
+            "$(digest_of ghcr.io/astral-sh/uv:0.13.15)"
+
       # Same checks as CI: the PR only opens when everything passes.
       - name: Lint (ESLint)
         run: pnpm exec eslint packages/whatsapp-client/src packages/whatsapp-cloud/src packages/telegram-client/src
@@ -69,6 +111,8 @@ jobs:
         working-directory: packages/ai-api
         run: uv run ruff format --config pyproject.toml . ../../scripts --check
 
+      # The only step that sees the write token. Everything above ran with no
+      # credential in the environment and none in .git/config.
       - name: Open refresh PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -83,8 +127,11 @@ jobs:
             # The checkout is a single-branch clone, so fetch the branch first:
             # otherwise --force-with-lease treats the remote ref as
             # expected-absent and rejects the push when the branch exists.
-            git fetch origin chore/dependency-refresh || true
-            git push --force-with-lease origin chore/dependency-refresh
+            git fetch "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+              chore/dependency-refresh || true
+            git push --force-with-lease \
+              "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+              chore/dependency-refresh
             if [ "$(gh pr list --head chore/dependency-refresh --state open --json number -q 'length')" -gt 0 ]; then
               echo "Refresh PR already open."
             else

@@ -2,6 +2,12 @@ import './instrument.js';
 import { Sentry } from './instrument.js';
 import { config } from './config.js';
 import { hasValidApiKey, hasValidMetricsKey } from './utils/api-key.js';
+import { allowUnauthenticatedRequest } from './utils/unauth-budget.js';
+
+// Unauthenticated requests have no API-key check to slow them down; these are
+// generous per-IP, one-minute budgets.
+const FAILED_AUTH_MAX_PER_MINUTE = 20;
+const WEBHOOK_MAX_PER_MINUTE = 240;
 import { validateRequiredEnv } from './config-validation.js';
 import Fastify from 'fastify';
 import FastifySwagger from '@fastify/swagger';
@@ -82,6 +88,14 @@ async function start() {
       (config.docsEnabled && path.startsWith('/docs')) ||
       path === '/webhook'
     ) {
+      // The webhook is exempt from the API key (the platform signs it), so it
+      // needs its own per-IP budget instead of an unbounded JSON/HMAC path.
+      if (
+        path === '/webhook' &&
+        !allowUnauthenticatedRequest('webhook', request.ip, WEBHOOK_MAX_PER_MINUTE)
+      ) {
+        return reply.code(429).send({ error: 'Too many webhook requests' });
+      }
       return;
     }
     // /metrics takes the API key as X-API-Key or a bearer token for a scraper.
@@ -93,6 +107,11 @@ async function start() {
       return;
     }
     if (!hasValidApiKey(request.headers['x-api-key'], config.telegramApiKey)) {
+      // Counted before the 401: the rate limiter never sees rejected requests,
+      // so without this budget key guessing is unlimited.
+      if (!allowUnauthenticatedRequest('auth', request.ip, FAILED_AUTH_MAX_PER_MINUTE)) {
+        return reply.code(429).send({ error: 'Too many failed authentication attempts' });
+      }
       app.log.warn({ url: request.url, ip: request.ip }, 'Unauthorized request');
       return reply.code(401).send({ error: 'Invalid or missing API key' });
     }

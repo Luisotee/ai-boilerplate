@@ -18,9 +18,14 @@
 
 import type { GroupMetadata, GroupParticipant, WASocket } from '@whiskeysockets/baileys';
 import { logger } from '../logger.js';
+import { MAX_SHARED_GROUPS } from '../schemas/groups.js';
 import { isLid, stripDeviceSuffix } from '../utils/jid.js';
 import { isWhitelisted, parseWhitelist, type Whitelist } from '../utils/whitelist.js';
-import { getGroupMetadataBounded, getParticipatingGroups } from './group-cache.js';
+import {
+  getGroupMetadataBounded,
+  getGroupMetadataFresh,
+  getParticipatingGroups,
+} from './group-cache.js';
 
 /**
  * Ceiling on the metadata lookup behind a membership gate. Longer than the
@@ -145,7 +150,14 @@ export async function findSharedGroups(
 
   const groups = await getParticipatingGroups(sock);
   const shared: SharedGroupInfo[] = [];
-  for (const [groupJid, meta] of Object.entries(groups)) {
+  for (const groupJid of Object.keys(groups)) {
+    if (shared.length >= MAX_SHARED_GROUPS) break;
+    // The fleet snapshot only tells us which groups to ask about. Membership and
+    // the admin role are re-resolved live, because this answer authorizes
+    // posting/scheduling into the group and the snapshot can be up to 60s old
+    // (and survives a missed removal). A failed live lookup drops the group.
+    const meta = await getGroupMetadataFresh(sock, groupJid, GATE_TIMEOUT_MS);
+    if (!meta) continue;
     const participant = await matchingParticipant(sock, meta, matcher);
     if (participant) {
       const isAdmin = participant.admin === 'admin' || participant.admin === 'superadmin';

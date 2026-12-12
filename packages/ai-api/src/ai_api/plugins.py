@@ -119,6 +119,52 @@ class ReplyDraft:
     history_text: str
 
 
+@dataclass
+class TextCheck:
+    """One finished agent text, handed to ``generated_text_check`` hooks.
+
+    The hook exists because a model can state a figure, date or fact that no
+    tool produced. Core runs it on both generation paths, so a plugin compares
+    the text with what the run's tools actually returned:
+
+    - ``surface="reply"``: a chat reply, after its reply post-processors ran.
+      Core logs a problem; register a reply post-processor to rewrite the reply.
+    - ``surface="scheduled_send"``: an unattended send, which has no reply
+      post-processor; a problem drives its rewrite loop and, when it survives
+      both attempts, rejects the send.
+    """
+
+    text: str
+    surface: Literal["reply", "scheduled_send"]
+    #: ``(tool name, real returned text)`` for every tool answered in this run,
+    #: captured before the saved trace filters write results (empty with no tools).
+    tool_returns: list[tuple[str, str]]
+    #: The run's deps (``deps.ext`` is the plugin's own slot); None when absent.
+    deps: AgentDeps | None = None
+
+
+@dataclass
+class DeliveredReply:
+    """A reply core delivered, handed to ``on_reply_delivered`` hooks.
+
+    Exactly one delivery happens per job (``streams/delivery.py``): the client's
+    poll gets the reply, or the worker pushes it when the poller gave up. A bot
+    binds state it showed in the reply (a pending preview) to it here.
+    """
+
+    job_id: str
+    whatsapp_jid: str
+    #: The text as delivered (WhatsApp markup; burst ``---`` lines kept on the
+    #: poll path, stripped on the push path).
+    text: str
+    #: "poll": the client received it from ``GET /chat/job/{id}``; "push": the
+    #: worker sent it itself after the polling window.
+    via: Literal["poll", "push"]
+    #: The job metadata core stored (``user_id``, ``conversation_type``,
+    #: ``user_message_id``, ``media``, …), or empty when it could not be read.
+    metadata: Mapping[str, Any]
+
+
 @runtime_checkable
 class BroadcastObserver(Protocol):
     """A bot that owns a broadcast end to end, bypassing core routing rules."""
@@ -226,6 +272,8 @@ class Registry:
         self._redactors: list[Callable[[str], str]] = []
         self._edit_guards: list[Callable[[str], bool]] = []
         self._reply_postprocessors: list[Callable[[ReplyDraft], Awaitable[ReplyDraft]]] = []
+        self._generated_text_checks: list[Callable[[TextCheck], list[str]]] = []
+        self._reply_delivered_hooks: list[Callable[[DeliveredReply], Awaitable[None]]] = []
         self._deps_extenders: list[Callable[[Mapping[str, str], AgentDeps], None]] = []
         self._worker_tasks: list[tuple[str, Callable[[Redis], Awaitable[None]], Any, bool]] = []
         self._worker_startups: list[Callable[[Redis], Awaitable[None]]] = []
@@ -428,6 +476,16 @@ class Registry:
         _require_async(fn, "reply postprocessor")
         self._reply_postprocessors.append(fn)
 
+    def generated_text_check(self, fn: Callable[[TextCheck], list[str]]) -> None:
+        """Register a text check run on finished replies and scheduled sends."""
+        _require_sync(fn, "generated text check")
+        self._generated_text_checks.append(fn)
+
+    def on_reply_delivered(self, fn: Callable[[DeliveredReply], Awaitable[None]]) -> None:
+        """Register a hook told which reply was actually delivered (once per job)."""
+        _require_async(fn, "reply-delivery hook")
+        self._reply_delivered_hooks.append(fn)
+
     # -- Group 8: worker, broadcasts, scheduled sends, data lifecycle -------
     def worker_task(
         self,
@@ -518,6 +576,12 @@ class Registry:
 
     def reply_postprocessors(self) -> list[Callable[[ReplyDraft], Awaitable[ReplyDraft]]]:
         return list(self._reply_postprocessors)
+
+    def generated_text_checks(self) -> list[Callable[[TextCheck], list[str]]]:
+        return list(self._generated_text_checks)
+
+    def reply_delivered_hooks(self) -> list[Callable[[DeliveredReply], Awaitable[None]]]:
+        return list(self._reply_delivered_hooks)
 
     def deps_extenders(self) -> list[Callable[[Mapping[str, str], AgentDeps], None]]:
         return list(self._deps_extenders)
@@ -652,6 +716,42 @@ def edit_guards() -> list[Callable[[str], bool]]:
 
 def reply_postprocessors() -> list[Callable[[ReplyDraft], Awaitable[ReplyDraft]]]:
     return active().reply_postprocessors()
+
+
+def generated_text_checks() -> list[Callable[[TextCheck], list[str]]]:
+    return active().generated_text_checks()
+
+
+def reply_delivered_hooks() -> list[Callable[[DeliveredReply], Awaitable[None]]]:
+    return active().reply_delivered_hooks()
+
+
+def run_generated_text_checks(event: TextCheck) -> list[str]:
+    """Every problem the registered text checks report for ``event``.
+
+    A check that raises is logged and skipped: a broken plugin must not turn a
+    good reply into a failed run.
+    """
+    found: list[str] = []
+    for check in generated_text_checks():
+        try:
+            found.extend(check(event) or [])
+        except Exception:
+            logger.error("Generated-text check failed", exc_info=True)
+    return found
+
+
+async def run_reply_delivered_hooks(event: DeliveredReply) -> None:
+    """Tell every delivery hook about ``event``; a failure is logged, not raised.
+
+    Delivery already happened by the time this runs, so a plugin error can
+    neither duplicate nor lose the reply.
+    """
+    for hook in reply_delivered_hooks():
+        try:
+            await hook(event)
+        except Exception:
+            logger.error("Reply-delivery hook failed", exc_info=True)
 
 
 def deps_extenders() -> list[Callable[[Mapping[str, str], AgentDeps], None]]:

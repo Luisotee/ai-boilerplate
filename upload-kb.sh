@@ -79,6 +79,16 @@ echo ""
 
 CURL_ARGS=()
 for file in "${PDF_FILES[@]}"; do
+    base=$(basename "$file")
+    # curl parses ';name=', ';filename=' and ';type=' inside a -F spec, so a
+    # crafted filename could rename the form field or override the multipart
+    # filename/content-type. Refuse anything outside a plain allowlist.
+    case "$base" in
+        *";"*|*'"'*|*$'\r'*|*$'\n'*)
+            echo "Error: unsafe characters in filename: $base" >&2
+            exit 1
+            ;;
+    esac
     CURL_ARGS+=(-F "files=@$file;type=application/pdf")
 done
 

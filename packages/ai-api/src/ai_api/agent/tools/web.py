@@ -8,6 +8,14 @@ from ...config import settings
 from ...logger import logger
 from ..core import AgentDeps, agent
 
+#: Hard cap on a fetched page, above the 8000 chars kept but far below an
+#: unbounded body.
+MAX_FETCH_BYTES = 32 * 1024
+
+#: A DDGS search is sync-only and runs in the default executor; a stuck backend
+#: must not hold the tool (and one pool thread) for the whole run.
+WEB_SEARCH_TIMEOUT_SECONDS = 20
+
 
 @agent.tool
 async def web_search(ctx: RunContext[AgentDeps], query: str) -> str:
@@ -38,8 +46,8 @@ async def web_search(ctx: RunContext[AgentDeps], query: str) -> str:
             with DDGS() as ddgs:
                 return ddgs.text(query, max_results=10)
 
-        loop = asyncio.get_running_loop()
-        results = await loop.run_in_executor(None, _search)
+        async with asyncio.timeout(WEB_SEARCH_TIMEOUT_SECONDS):
+            results = await asyncio.get_running_loop().run_in_executor(None, _search)
 
         if not results:
             logger.info("No search results found")
@@ -59,6 +67,9 @@ async def web_search(ctx: RunContext[AgentDeps], query: str) -> str:
 
         return result_text
 
+    except TimeoutError:
+        logger.warning(f"Web search timed out after {WEB_SEARCH_TIMEOUT_SECONDS}s")
+        return "Web search failed. Please try again."
     except Exception as e:
         logger.error(f"Web search failed: {str(e)}", exc_info=True)
         logger.info("=" * 80)
@@ -96,15 +107,25 @@ async def fetch_website(ctx: RunContext[AgentDeps], url: str) -> str:
         return "Invalid URL. Must start with http:// or https://"
 
     try:
-        # Use Jina Reader API to get clean markdown
+        # Use Jina Reader API to get clean markdown. Stream the body and stop at
+        # a fixed cap: reading response.text would buffer however much the
+        # fetched page (or a hostile target) returns, before the 8000-char trim.
         jina_url = f"https://r.jina.ai/{url}"
         headers = {}
         if settings.jina_api_key:
             headers["Authorization"] = f"Bearer {settings.jina_api_key}"
-        response = await ctx.deps.http_client.get(jina_url, headers=headers, timeout=30.0)
-        response.raise_for_status()
-
-        content = response.text
+        chunks: list[bytes] = []
+        total = 0
+        async with ctx.deps.http_client.stream(
+            "GET", jina_url, headers=headers, timeout=30.0
+        ) as response:
+            response.raise_for_status()
+            async for chunk in response.aiter_bytes():
+                chunks.append(chunk)
+                total += len(chunk)
+                if total > MAX_FETCH_BYTES:
+                    break
+        content = b"".join(chunks).decode(response.encoding or "utf-8", errors="replace")
 
         # Truncate if too long (keep first ~8000 chars for LLM context)
         if len(content) > 8000:

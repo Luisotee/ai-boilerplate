@@ -1,3 +1,5 @@
+import asyncio
+
 import groq
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from sqlalchemy.orm import Session
@@ -10,6 +12,7 @@ from ..logger import logger
 from ..runtime_config import runtime_config
 from ..schemas import TranscribeResponse, TTSRequest
 from ..transcription import (
+    MAX_FILE_SIZE_BYTES,
     RECOVERABLE_STT_ERRORS,
     SttClientError,
     SttNotConfiguredError,
@@ -70,9 +73,23 @@ async def transcribe_audio_endpoint(
     logger.info("Received audio transcription request")
 
     try:
-        # Step 1: Read and validate audio file
-        audio_content = await file.read()
+        # Step 1: Read and validate audio file. Read at most one byte past the
+        # cap, so an oversized upload can never be fully buffered in memory.
+        if file.size is not None and file.size > MAX_FILE_SIZE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    f"File too large ({file.size / (1024 * 1024):.1f} MB). "
+                    f"Maximum: {settings.stt_max_file_size_mb} MB"
+                ),
+            )
+        audio_content = await file.read(MAX_FILE_SIZE_BYTES + 1)
         file_size = len(audio_content)
+        if file_size > MAX_FILE_SIZE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File too large. Maximum: {settings.stt_max_file_size_mb} MB",
+            )
 
         is_valid, error_msg, file_format = validate_audio_file(
             file.filename or "unknown", file.content_type, file_size
@@ -215,9 +232,11 @@ async def text_to_speech_endpoint(
         if synthesis_error:
             raise HTTPException(status_code=500, detail=synthesis_error)
 
-        # Step 5: Convert PCM to requested format
+        # Step 5: Convert PCM to requested format. pydub runs ffmpeg
+        # synchronously, so the encode is offloaded: inline it would stall every
+        # other request on this process's event loop for its duration.
         output_format = tts_request.format
-        audio_data = pcm_to_audio(pcm_data, output_format)
+        audio_data = await asyncio.to_thread(pcm_to_audio, pcm_data, output_format)
         mimetype = get_audio_mimetype(output_format)
 
         logger.info(

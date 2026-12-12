@@ -15,6 +15,18 @@ export function looksLikeCommand(text: string): boolean {
 }
 
 /**
+ * A group action's one-time confirmation (`confirm 1234`, the AI API's
+ * `confirm.word`; Portuguese `confirmar`). Matched here so the admin status is
+ * looked up live: confirming a destructive action must never trust a cached
+ * role (a demoted admin would otherwise keep the power for the cache's TTL).
+ */
+const GROUP_CONFIRMATION_RE = /^(?:@\S+\s*)*\/?(?:confirm|confirmar)\s+\d{4,8}\s*$/i;
+
+export function looksLikeGroupConfirmation(text: string): boolean {
+  return GROUP_CONFIRMATION_RE.test(text.trim());
+}
+
+/**
  * Admin status of the sender of an ADDRESSED group message, for the AI API.
  *
  * The AI API fails closed (anything but `true` is refused) both for admin
@@ -22,11 +34,13 @@ export function looksLikeCommand(text: string): boolean {
  * group's data or settings ("@bot clear this group's history", "@bot stop the
  * announcements here"), so both need it.
  *
- * - A slash command gets a live `groupMetadata` fetch.
+ * - A slash command and a group-action confirmation (`confirm 1234`) get a live
+ *   `groupMetadata` fetch, bypassing the cache.
  * - Any other addressed message reads the 5-minute metadata cache. That also
- *   gates `clean_user_data`, which stays safe because `whatsapp.ts` evicts the
- *   group on every `group-participants.update` (promote/demote included): a
- *   demoted admin can only slip through if that event itself was missed.
+ *   gates `clean_user_data`; `whatsapp.ts` evicts the group on every
+ *   `group-participants.update` (promote/demote included) and clears the whole
+ *   cache on every (re)connect, so a demotion made while the socket was down
+ *   no longer outlives the connection.
  *
  * Both lookups are bounded by `ADMIN_LOOKUP_TIMEOUT_MS` so a slow metadata
  * query can't stall the reply. Returns `undefined` when the lookup fails or
@@ -40,7 +54,8 @@ export async function resolveSenderGroupAdmin(
   text: string
 ): Promise<boolean | undefined> {
   try {
-    const metadata = looksLikeCommand(text)
+    const live = looksLikeCommand(text) || looksLikeGroupConfirmation(text);
+    const metadata = live
       ? await withTimeout(sock.groupMetadata(groupJid), ADMIN_LOOKUP_TIMEOUT_MS)
       : await getGroupMetadataBounded(sock, groupJid, ADMIN_LOOKUP_TIMEOUT_MS);
     if (!metadata) {

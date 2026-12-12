@@ -42,6 +42,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 import httpx
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..config import get_whatsapp_client_url
@@ -268,6 +269,36 @@ def _people(users: Iterable[User]) -> list[list[User]]:
 
     people = sorted(groups.values(), key=min)
     return [[users[i] for i in sorted(members, key=rank)] for members in people]
+
+
+def person_rows(db: Session, user: User) -> list[User]:
+    """Every row of the same person as ``user``, best row first (``_people`` order).
+
+    Same identity keys ``_people`` groups by (an ``@lid`` JID matching another
+    row's ``whatsapp_lid``, or a shared phone). Used where a person-level
+    decision must be re-checked against rows other than the snapped one.
+    """
+    if not _mergeable(user):
+        return [user]
+    lid_keys = {
+        k
+        for k in (user.whatsapp_lid, user.whatsapp_jid if _is_lid(user.whatsapp_jid) else None)
+        if k
+    }
+    phone = (user.phone or "").strip().lstrip("+")
+    conditions = []
+    if phone:
+        conditions.append(User.phone.in_([user.phone, f"+{phone}", phone]))
+    for lid in lid_keys:
+        conditions.append(User.whatsapp_lid == lid)
+        conditions.append(User.whatsapp_jid == lid)
+    if not conditions:
+        return [user]
+    candidates = db.query(User).filter(or_(*conditions)).all()
+    for person in _people(candidates):
+        if any(row.id == user.id for row in person):
+            return person
+    return [user]
 
 
 def plan_broadcast(

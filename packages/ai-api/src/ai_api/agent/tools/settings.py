@@ -81,6 +81,11 @@ async def settings(
 
 
 async def _show(deps: AgentDeps) -> str:
+    # Same gate as /settings (admin_only): group TTS/STT/broadcast state is not
+    # for every member to read through the agent.
+    refusal = group_admin_refusal(deps, "read this group's settings", "/settings")
+    if refusal:
+        return refusal
     try:
         prefs = get_or_create_preferences(deps.db, deps.user_id)
         return settings_view(deps.db, deps.user_id, prefs)  # same text as /settings
@@ -206,7 +211,7 @@ async def _set_announcements(deps: AgentDeps, subscribed: bool) -> str:
 async def _set_send_announcements(deps: AgentDeps, number: int, subscribed: bool) -> str:
     """Stop or restart one scheduled send for this chat (``/broadcast off <number>``)."""
     from ...database import User
-    from ...scheduled_sends.opt_out import find_send, set_send_opt_out
+    from ...scheduled_sends.opt_out import can_reach, find_send, set_send_opt_out
 
     if is_app_jid(deps.whatsapp_jid):
         return t("tool.settings.announcements_app")
@@ -229,7 +234,9 @@ async def _set_send_announcements(deps: AgentDeps, number: int, subscribed: bool
         if user is None:
             return t("tool.settings.announcements_failed")
         send = find_send(deps.db, number)
-        if send is None:
+        # Same audience scoping as the /broadcast listing; a send for another
+        # audience answers like an unknown number.
+        if send is None or not can_reach(send, user):
             return t("tool.settings.send_unknown", number=number)
         if send.status == "finished":
             return t("tool.settings.send_finished", number=number, name=send.name)

@@ -2,6 +2,7 @@ import * as graphApi from '../services/graph-api.js';
 import { fetchWithTimeout } from '../utils/fetch.js';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
+import { ALLOWED_MIMETYPES, MAX_FILE_SIZES } from '../utils/file-validation.js';
 
 /**
  * Download audio from the Graph API and transcribe it via the AI API.
@@ -16,16 +17,33 @@ export async function extractAndTranscribeAudio(
 ): Promise<string | null> {
   try {
     // Step 1: Download audio from Graph API
-    const { buffer } = await graphApi.downloadMedia(mediaId);
+    const { buffer, mimetype: authoritative } = await graphApi.downloadMedia(mediaId);
 
-    const extension = mimetype.split('/')[1]?.split(';')[0] || 'ogg';
+    // The Graph API's own type wins over the sender-declared one; only a generic
+    // (unset/octet-stream) report falls back to the declaration, and any other
+    // type is refused rather than sent to the STT provider under a false label.
+    const generic = !authoritative || authoritative === 'application/octet-stream';
+    const actual = generic ? mimetype : authoritative;
+    if (!ALLOWED_MIMETYPES.audio.includes(actual)) {
+      logger.warn({ mediaId, mimetype: authoritative }, 'Audio type outside the allowlist');
+      return null;
+    }
+    if (buffer.length > MAX_FILE_SIZES.audio) {
+      logger.info({ mediaId, size: buffer.length }, 'Audio over the transcription size cap');
+      return null;
+    }
+
+    const extension = actual.split('/')[1]?.split(';')[0] || 'ogg';
     const filename = `audio_${Date.now()}.${extension}`;
 
-    logger.info({ filename, size: buffer.length, mimetype }, 'Audio downloaded from Graph API');
+    logger.info(
+      { filename, size: buffer.length, mimetype: actual },
+      'Audio downloaded from Graph API'
+    );
 
     // Step 2: Call AI API /transcribe
     const formData = new FormData();
-    formData.append('file', new Blob([new Uint8Array(buffer)], { type: mimetype }), filename);
+    formData.append('file', new Blob([new Uint8Array(buffer)], { type: actual }), filename);
 
     const response = await fetchWithTimeout(
       `${config.aiApiUrl}/transcribe`,

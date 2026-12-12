@@ -82,29 +82,58 @@ export function extractPairedNumberFromCreds(
  * missing store is a permanent misconfiguration, a cold mapping is transient,
  * and a hosted LID will never resolve at all.
  */
+/**
+ * A rotating sender can miss the LID↔PN mapping on every message, which must
+ * not become one warn line per message (a spam wave would fill the disk and
+ * hide real errors). Each issue is logged at most once per LID per window.
+ */
+const LID_LOG_TTL_MS = 5 * 60_000;
+const MAX_LID_LOG_ENTRIES = 2_000;
+const lidLoggedAt = new Map<string, number>();
+
+function shouldLogLidIssue(key: string): boolean {
+  const now = Date.now();
+  if (lidLoggedAt.size >= MAX_LID_LOG_ENTRIES) {
+    for (const [tracked, at] of lidLoggedAt) {
+      if (now - at >= LID_LOG_TTL_MS) lidLoggedAt.delete(tracked);
+    }
+    if (lidLoggedAt.size >= MAX_LID_LOG_ENTRIES) lidLoggedAt.clear();
+  }
+  const at = lidLoggedAt.get(key);
+  if (at !== undefined && now - at < LID_LOG_TTL_MS) return false;
+  lidLoggedAt.set(key, now);
+  return true;
+}
+
 export async function resolveLidToPhone(sock: WASocket, lidJid: string): Promise<string | null> {
   if (!isLid(lidJid)) return null;
 
   const mapping = sock.signalRepository?.lidMapping;
   if (!mapping?.getPNForLID) {
     // Structural, not transient: no LID in this process will ever resolve.
-    logger.error({ lidJid }, 'Baileys LID↔PN mapping store unavailable; no phone can resolve');
+    if (shouldLogLidIssue('no-store')) {
+      logger.error({ lidJid }, 'Baileys LID↔PN mapping store unavailable; no phone can resolve');
+    }
     return null;
   }
 
   try {
     const pnJid = await mapping.getPNForLID(lidJid);
     if (!pnJid) {
-      logger.warn({ lidJid }, 'No PN mapping for LID yet; continuing without phone');
+      if (shouldLogLidIssue(lidJid)) {
+        logger.warn({ lidJid }, 'No PN mapping for LID yet; continuing without phone');
+      }
       return null;
     }
     const phone = phoneFromJid(stripDeviceSuffix(pnJid));
-    if (!phone) {
+    if (!phone && shouldLogLidIssue(lidJid)) {
       logger.warn({ lidJid, pnJid }, 'LID mapped to a non-phone JID (hosted LID?); no phone');
     }
     return phone;
   } catch (error) {
-    logger.warn({ error, lidJid }, 'LID→PN lookup failed; continuing without phone');
+    if (shouldLogLidIssue(lidJid)) {
+      logger.warn({ error, lidJid }, 'LID→PN lookup failed; continuing without phone');
+    }
     return null;
   }
 }

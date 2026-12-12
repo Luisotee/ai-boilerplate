@@ -99,6 +99,7 @@ from ..services.broadcast import (
     cloud_seen,
     in_cloud_window,
     is_ambiguous_whatsapp_row,
+    person_rows,
     render_message,
     whitelist_filter,
 )
@@ -469,6 +470,21 @@ def _owning_observer(db, broadcast_id: uuid.UUID):
     return None
 
 
+def _sibling_opt_out(db, user: User, scheduled_send_id) -> str | None:
+    """Opt-out recorded on another row of the same person, if any."""
+    for row in person_rows(db, user):
+        if row.id == user.id:
+            continue
+        if row.broadcast_opt_out:
+            return SKIP_OPTED_OUT
+        if (
+            scheduled_send_id is not None
+            and db.get(ScheduledSendOptOut, (scheduled_send_id, row.id)) is not None
+        ):
+            return SKIP_OPTED_OUT_CAMPAIGN
+    return None
+
+
 def _next_recipient(broadcast_id: uuid.UUID, platform: str) -> _Claimed | None:
     """Next pending recipient on this lane, re-checking eligibility right before sending.
 
@@ -523,6 +539,11 @@ def _next_recipient(broadcast_id: uuid.UUID, platform: str) -> _Claimed | None:
                 and db.get(ScheduledSendOptOut, (scheduled_send_id, user.id)) is not None
             ):
                 reason = SKIP_OPTED_OUT_CAMPAIGN
+            elif (sibling_reason := _sibling_opt_out(db, user, scheduled_send_id)) is not None:
+                # plan_broadcast() ORs opt-outs over every row of one person; the
+                # send-time recheck must too, or a /broadcast off sent from the
+                # person's other identity never stops this row.
+                reason = sibling_reason
             elif not allowed(user, Route(platform, rec.address)):
                 reason = NOT_WHITELISTED
             elif platform == "cloud" and not in_cloud_window(user.cloud_last_inbound_at, _utcnow()):

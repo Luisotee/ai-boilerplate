@@ -71,6 +71,13 @@ def _requester(deps: AgentDeps) -> User | None:
     return deps.db.query(User).filter(User.id == deps.user_id).first()
 
 
+def _display_subject(subject: str) -> str:
+    """A group subject is set by a third party: render it on one printable line so
+    it can't forge a tool-result line or extra instructions."""
+    cleaned = "".join(ch for ch in subject if ch.isprintable())
+    return " ".join(cleaned.split()) or "(unnamed group)"
+
+
 def _group_row(db, group_jid: str) -> User | None:
     """A group's conversation row, looked up WITHOUT creating one.
 
@@ -143,13 +150,15 @@ async def get_group_context(
             )
 
         if not group_name:
-            names = "\n".join(f"- {g.subject}" for g in groups)
-            return f"Groups we share:\n{names}\n\nWhich one would you like to know about?"
+            names = "\n".join(f"- {_display_subject(g.subject)}" for g in groups)
+            return untrusted_chat_content(
+                f"Groups we share:\n{names}\n\nWhich one would you like to know about?"
+            )
 
         match = match_shared_group(groups, group_name)
         if not match:
-            available = ", ".join(g.subject for g in groups)
-            return (
+            available = ", ".join(_display_subject(g.subject) for g in groups)
+            return untrusted_chat_content(
                 f'I couldn\'t find a group we share called "{group_name}". '
                 f"The groups we share are: {available}."
             )
@@ -244,8 +253,8 @@ async def send_group_message(
     ONLY works in private (1:1) chats, and can ONLY target a group where BOTH you
     and this user are members. The sent message is ALWAYS prefixed with an
     attribution naming the requester (name and/or phone), so the group knows you
-    are relaying for someone — never anonymously; if the requester can't be
-    identified the tool refuses and asks for a name.
+    are relaying for someone — never anonymously; when the account has neither a
+    name nor a phone, the tool refuses instead of relaying unattributed.
 
     Group matching is strict: the name must match exactly or be an unambiguous
     partial. It won't guess between similar names or fix typos — if the user's
@@ -260,8 +269,8 @@ async def send_group_message(
         ctx: Run context with db, user_id, whatsapp_jid and whatsapp_client.
         group_name: Name/subject of the shared group to send to.
         message: The message text to relay into the group.
-        sender_name: The requester's name for the attribution line (from memory or
-            this conversation). If you don't know it, ask before sending.
+        sender_name: Ignored. The attribution line uses the account's own name and
+            phone, so pass nothing.
     """
     deps = ctx.deps
     logger.info(
@@ -298,23 +307,27 @@ async def send_group_message(
         # send can't be undone.
         match = match_shared_group(groups, group_name, strict=True)
         if not match:
-            available = ", ".join(g.subject for g in groups)
-            return (
+            available = ", ".join(_display_subject(g.subject) for g in groups)
+            return untrusted_chat_content(
                 f'I\'m not sure which group you mean by "{group_name}". '
                 f"The groups we share are: {available}. Which one?"
             )
 
-        # Attribution is mandatory: the group must see who asked. The name is
-        # cosmetic (model- or DB-supplied); the phone is server-derived from the
-        # requester's row and may be empty. Neither known -> refuse.
-        name = (sender_name or user.name or "").strip()
-        phone = (user.phone or "").strip()
+        # Attribution is mandatory: the group must see who asked. Both name and
+        # phone come from the requester's server-side row, never from a model
+        # argument (which could name a victim), and are collapsed to one line so
+        # they can't forge the attribution or extra message lines.
+        name = " ".join((user.name or "").split())
+        phone = " ".join((user.phone or "").split())
         if name and phone:
             label = f"{name} ({phone})"
         elif name or phone:
             label = name or phone
         else:
-            return "I need to know who the message is from before I send it. What's your name?"
+            return (
+                "I don't have a name or phone on your account, so I can't attribute "
+                "this message. Please ask the bot's operator to add one."
+            )
 
         body = markdown_to_whatsapp(message)
         text = f"📩 {label} asked me to send this message:\n\n{body}"

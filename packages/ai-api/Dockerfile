@@ -1,8 +1,15 @@
+# Base images are pinned by digest: a mutable tag would let a compromised or
+# mis-published upstream image run as root at build time and poison the venv and
+# runtime image. `uv` carries an exact version too. The monthly
+# .github/workflows/dependency-refresh.yml job re-resolves these digests, so a
+# security rebuild arrives without waiting for a manual edit; bump the tags
+# themselves by hand in a reviewed PR.
+
 # Stage 1: Build dependencies
-FROM python:3.11-slim-trixie AS builder
+FROM python:3.11-slim-trixie@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 AS builder
 
 # Install uv
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 /uv /uvx /bin/
 
 WORKDIR /app
 
@@ -41,7 +48,7 @@ RUN if [ "$BOT" != "" ]; then \
     fi
 
 # Stage 2: Runtime
-FROM python:3.11-slim-trixie AS runtime
+FROM python:3.11-slim-trixie@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 AS runtime
 
 # Re-declare the build arg so the runtime stage can reference it.
 ARG INSTALL_DOCLING=false
@@ -62,7 +69,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy uv for runtime
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 /uv /uvx /bin/
 
 # Non-root user (uid/gid 1000), created before the application files are copied.
 # Writable paths:

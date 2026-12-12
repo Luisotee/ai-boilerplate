@@ -48,6 +48,7 @@ from ..logger import logger
 from ..runtime_config import runtime_config
 from ..services.schedule import catchup_window, next_fire, period
 from ..services.scheduled_tasks import task_timezone, utcnow
+from .manager import ACTIVE_STREAMS_KEY
 from .scheduled_runner import (
     DISPATCHED,
     FAILED,
@@ -274,6 +275,10 @@ async def dispatch(redis: Redis, fired: list[Fired]) -> int:
                     },
                     maxlen=STREAM_MAXLEN,
                 )
+            # Discovery reads the active-set index, not the keyspace. Queued
+            # after the XADDs so results[:n] stay the per-run XADD results.
+            for item in fired:
+                pipe.sadd(ACTIVE_STREAMS_KEY, str(item.user_id))
             results = await pipe.execute(raise_on_error=False)
     except Exception:
         logger.error(

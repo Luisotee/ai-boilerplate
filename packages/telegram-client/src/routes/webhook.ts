@@ -23,8 +23,14 @@ import { logger } from '../logger.js';
  * 500 and Telegram retries. Sentry's Fastify error handler captures the throw.
  */
 export async function registerWebhookRoutes(app: FastifyInstance) {
+  // Defence in depth for the startup check: never mount an unauthenticated
+  // /webhook. Without the secret grammY skips the header check entirely.
+  if (!config.telegram.webhookSecret) {
+    throw new Error('Refusing to register /webhook without TELEGRAM_WEBHOOK_SECRET');
+  }
+
   const callback = webhookCallback(bot, 'fastify', {
-    secretToken: config.telegram.webhookSecret || undefined,
+    secretToken: config.telegram.webhookSecret,
   });
 
   app.post(

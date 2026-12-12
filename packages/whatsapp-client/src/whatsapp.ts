@@ -162,6 +162,56 @@ async function clearAuthState(): Promise<void> {
 }
 
 /**
+ * Revoke the companion server-side with the stored creds, for when no live socket
+ * can send `logout()` (it was dropped by a conflict, a close, or a crash).
+ * Resolves true when WhatsApp confirmed (or the session was already logged out);
+ * false when the revocation could not be sent.
+ */
+async function revokeStoredSession(): Promise<boolean> {
+  const { state } = await useAtomicMultiFileAuthState(AUTH_DIR);
+  if (!state.creds.registered) return true; // never paired: nothing registered server-side
+
+  const versionConfig = await getWaVersionConfig();
+  const temp = makeWASocket({
+    auth: state,
+    ...versionConfig,
+    logger: logger.child({ module: 'baileys-logout' }),
+    browser: ['AI Boilerplate', 'Chrome', '131.0.0'],
+    markOnlineOnConnect: false,
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('Timed out opening the session to revoke it')),
+        15_000
+      );
+      temp.ev.on('connection.update', (update) => {
+        if (update.connection === 'open') {
+          clearTimeout(timer);
+          resolve();
+        } else if (update.connection === 'close') {
+          clearTimeout(timer);
+          const status = (update.lastDisconnect?.error as Boom | undefined)?.output?.statusCode;
+          // Already logged out server-side: the companion is gone either way.
+          if (status === DisconnectReason.loggedOut) resolve();
+          else reject(update.lastDisconnect?.error ?? new Error('Connection closed'));
+        }
+      });
+    });
+    await temp.logout();
+    return true;
+  } catch (err) {
+    logger.warn({ err }, 'Could not revoke the WhatsApp session with the stored creds');
+    try {
+      temp.end(undefined);
+    } catch {
+      // already closed
+    }
+    return false;
+  }
+}
+
+/**
  * Force a WhatsApp re-pair (used by the dashboard's "unlink" action).
  *
  * Owns the full teardown → clear → re-init so the caller's success reflects the
@@ -185,9 +235,12 @@ export async function logoutWhatsApp(): Promise<void> {
   // (belt-and-braces alongside the removeAllListeners below).
   socketEpoch++;
 
+  // The unlink is the operator's revocation step after a suspected compromise, so
+  // local file removal alone is NOT success: WhatsApp must drop the companion.
   // getLiveSocket() reaches a socket that is created but not yet `open` (the pairing
   // window), so an unlink there tears it down instead of orphaning it.
   const sock = getLiveSocket();
+  let revoked = false;
   if (sock) {
     const wasOpen = isBaileysReady();
     sock.ev.removeAllListeners('connection.update');
@@ -195,6 +248,7 @@ export async function logoutWhatsApp(): Promise<void> {
     if (wasOpen) {
       try {
         await sock.logout();
+        revoked = true;
       } catch (err) {
         logger.warn({ err }, 'sock.logout() failed; ending the socket locally');
         try {
@@ -204,8 +258,8 @@ export async function logoutWhatsApp(): Promise<void> {
         }
       }
     } else {
-      // A not-yet-open socket has nothing registered server-side to unlink, and
-      // logout() on it can hang the WS — just end it locally.
+      // logout() on a not-yet-open socket can hang the WS; end it locally and
+      // revoke over a short-lived authenticated socket below if it was paired.
       try {
         sock.end(undefined);
       } catch (endErr) {
@@ -214,6 +268,13 @@ export async function logoutWhatsApp(): Promise<void> {
     }
     clearBaileysSocket();
     clearGroupCache();
+  }
+
+  if (!revoked) revoked = await revokeStoredSession();
+  if (!revoked) {
+    // Keep the stored creds: the caller can retry the unlink. Reporting success
+    // would silently leave the companion (and any copied creds) valid.
+    throw new Error('WhatsApp did not confirm the logout; the device may still be linked');
   }
 
   resetReconnectionState();
@@ -399,6 +460,10 @@ function scheduleReconnect(delayOverrideMs?: number): void {
 
 export async function initializeWhatsApp(): Promise<void> {
   const myEpoch = ++socketEpoch; // this socket's generation; guards below ignore stale ones
+  // A relink drops the in-memory group metadata: a membership change (admin
+  // demotion included) made while the socket was down was never delivered, so
+  // the cached participant list must not outlive the connection.
+  clearGroupCache();
   // Atomic creds.json writes (temp + fsync + rename, with a .bak restored at
   // startup): a truncated creds.json would otherwise force a re-pair.
   const { state, saveCreds } = await useAtomicMultiFileAuthState(AUTH_DIR);
@@ -440,8 +505,15 @@ export async function initializeWhatsApp(): Promise<void> {
       // for it); Baileys rotates it every ~20s while unpaired.
       setLatestQr(qr);
       setConnectionStatus('qr');
-      qrcode.generate(qr, { small: true });
-      logger.info('QR Code displayed above. Scan with WhatsApp mobile app.');
+      // The QR is a link-a-device credential; stdout ends up in the container's
+      // json-file logs, so print it only to an interactive non-production TTY.
+      // The dashboard reads it from the authenticated GET /whatsapp/qr instead.
+      if (process.stdout.isTTY && process.env.NODE_ENV !== 'production') {
+        qrcode.generate(qr, { small: true });
+        logger.info('QR Code displayed above. Scan with WhatsApp mobile app.');
+      } else {
+        logger.info('A pairing QR is ready at GET /whatsapp/qr (API key required).');
+      }
     }
 
     if (connection === 'close') {
@@ -639,7 +711,18 @@ export async function initializeWhatsApp(): Promise<void> {
         // the User row *is* the group and has no phone of its own.
         const whatsappJid = stripDeviceSuffix(msg.key.remoteJid!);
         const isGroup = isGroupChat(whatsappJid);
-        const whatsappLid = isLid(whatsappJid) ? whatsappJid : undefined;
+        // The account's LID, on every private message: a LID-addressed chat's
+        // JID is one, and a phone-addressed chat carries the sender's LID as
+        // `key.remoteJidAlt`. The AI API compares it with the stored LID to
+        // detect a recycled phone number (same number, different account).
+        const altJid = msg.key.remoteJidAlt ? stripDeviceSuffix(msg.key.remoteJidAlt) : undefined;
+        const whatsappLid = isGroup
+          ? undefined
+          : isLid(whatsappJid)
+            ? whatsappJid
+            : altJid && isLid(altJid)
+              ? altJid
+              : undefined;
 
         // Count every inbound message here, before any gate can skip it, so the
         // counter means "received" the same way in all three clients.

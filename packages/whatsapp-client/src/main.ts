@@ -3,6 +3,11 @@ import { Sentry } from './instrument.js';
 import { installLibsignalConsoleFilter } from './utils/console-filter.js';
 import { config } from './config.js';
 import { hasValidApiKey, hasValidMetricsKey } from './utils/api-key.js';
+import { allowUnauthenticatedRequest } from './utils/unauth-budget.js';
+
+// Unauthenticated requests have no API-key check to slow them down; these are
+// generous per-IP, one-minute budgets.
+const FAILED_AUTH_MAX_PER_MINUTE = 20;
 import { logger } from './logger.js';
 import Fastify from 'fastify';
 import FastifySwagger from '@fastify/swagger';
@@ -127,6 +132,11 @@ async function start() {
       return;
     }
     if (!hasValidApiKey(request.headers['x-api-key'], config.whatsappApiKey)) {
+      // Counted before the 401: the rate limiter never sees rejected requests,
+      // so without this budget key guessing is unlimited.
+      if (!allowUnauthenticatedRequest('auth', request.ip, FAILED_AUTH_MAX_PER_MINUTE)) {
+        return reply.code(429).send({ error: 'Too many failed authentication attempts' });
+      }
       app.log.warn({ url: request.url, ip: request.ip }, 'Unauthorized request');
       return reply.code(401).send({ error: 'Invalid or missing API key' });
     }

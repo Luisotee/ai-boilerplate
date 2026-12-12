@@ -73,7 +73,7 @@ export const config = {
   logLevel: process.env.LOG_LEVEL || 'info',
   server: {
     port: parseInt(process.env.WHATSAPP_API_PORT || '3001', 10),
-    host: process.env.WHATSAPP_API_HOST || '0.0.0.0',
+    host: process.env.WHATSAPP_API_HOST || '127.0.0.1',
   },
   // Security
   whatsappApiKey: process.env.WHATSAPP_API_KEY || '',

@@ -13,6 +13,33 @@ export class MediaTooLargeError extends Error {
   }
 }
 
+/** Most media downloads running at once; each buffers up to its own byte cap. */
+const MAX_CONCURRENT_DOWNLOADS = 4;
+/** Most downloads allowed to wait for a slot before new ones are shed. */
+const MAX_QUEUED_DOWNLOADS = 32;
+
+let activeDownloads = 0;
+const downloadWaiters: Array<() => void> = [];
+
+/** Take a download slot, or refuse when the queue is full (shedding beats OOM). */
+async function acquireDownloadSlot(): Promise<void> {
+  if (activeDownloads < MAX_CONCURRENT_DOWNLOADS) {
+    activeDownloads++;
+    return;
+  }
+  if (downloadWaiters.length >= MAX_QUEUED_DOWNLOADS) {
+    throw new Error('Too many concurrent media downloads');
+  }
+  await new Promise<void>((resolve) => downloadWaiters.push(resolve));
+  activeDownloads++;
+}
+
+function releaseDownloadSlot(): void {
+  activeDownloads--;
+  const next = downloadWaiters.shift();
+  if (next) next();
+}
+
 /** A message's announced `fileLength` (a number, or a protobuf Long) in bytes. */
 export function announcedFileLength(
   fileLength: number | { toNumber(): number } | null | undefined
@@ -41,27 +68,32 @@ export async function downloadMediaCapped(
     throw new MediaTooLargeError(maxBytes, announced);
   }
 
-  const stream = await downloadMediaMessage(
-    msg,
-    'stream',
-    {},
-    { logger, reuploadRequest: sock.updateMediaMessage }
-  );
-
-  const chunks: Buffer[] = [];
-  let total = 0;
+  await acquireDownloadSlot();
   try {
-    for await (const chunk of stream) {
-      const part = chunk as Buffer;
-      total += part.length;
-      if (total > maxBytes) {
-        throw new MediaTooLargeError(maxBytes, announced);
+    const stream = await downloadMediaMessage(
+      msg,
+      'stream',
+      {},
+      { logger, reuploadRequest: sock.updateMediaMessage }
+    );
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      for await (const chunk of stream) {
+        const part = chunk as Buffer;
+        total += part.length;
+        if (total > maxBytes) {
+          throw new MediaTooLargeError(maxBytes, announced);
+        }
+        chunks.push(part);
       }
-      chunks.push(part);
+    } catch (error) {
+      stream.destroy();
+      throw error;
     }
-  } catch (error) {
-    stream.destroy();
-    throw error;
+    return Buffer.concat(chunks, total);
+  } finally {
+    releaseDownloadSlot();
   }
-  return Buffer.concat(chunks, total);
 }

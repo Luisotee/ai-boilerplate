@@ -49,9 +49,35 @@ ORPHAN_CLAIM_MIN_IDLE_MS = 10_000
 _known_groups: "weakref.WeakKeyDictionary[Redis, set[str]]" = weakref.WeakKeyDictionary()
 
 
+#: Redis set of user ids whose stream may hold work. Producers add a member on
+#: every write and discovery reads this set (re-validating and pruning it)
+#: instead of scanning the keyspace, so the discovery cost tracks current work
+#: rather than every identity the bot has ever seen.
+ACTIVE_STREAMS_KEY = "streams:active"
+
+#: Remove a member once its stream holds neither new nor pending entries.
+#: Atomic with the producers' XADD+SADD transaction, so an activation written
+#: while discovery prunes is never lost (either it sees the new entry or the
+#: producer re-adds the member afterwards).
+_PRUNE_STREAM_LUA = """
+local pending = 0
+local ok, res = pcall(redis.call, 'XPENDING', KEYS[1], ARGV[1])
+if ok and res then pending = res[1] end
+if redis.call('XLEN', KEYS[1]) == 0 and pending == 0 then
+  redis.call('SREM', KEYS[2], ARGV[2])
+  return 0
+end
+return 1
+"""
+
+
+def stream_key_for(user_id: str) -> str:
+    return f"stream:user:{user_id}"
+
+
 async def add_message_to_stream(redis: Redis, user_id: str, job_data: dict) -> str:
     """
-    Add message to user's stream.
+    Add message to user's stream and mark the stream active.
 
     Args:
         redis: Redis client instance
@@ -61,14 +87,40 @@ async def add_message_to_stream(redis: Redis, user_id: str, job_data: dict) -> s
     Returns:
         Message ID from Redis (decoded as string)
     """
-    stream_key = f"stream:user:{user_id}"
-    message_id = await redis.xadd(
-        stream_key,
-        job_data,
-        maxlen=1000,  # Keep last 1000 messages
-    )
+    stream_key = stream_key_for(user_id)
+    # One transaction: a producer must never leave an entry in a stream the
+    # active set doesn't list, or discovery would never look at it.
+    async with redis.pipeline(transaction=True) as pipe:
+        pipe.xadd(
+            stream_key,
+            job_data,
+            maxlen=1000,  # Keep last 1000 messages
+        )
+        pipe.sadd(ACTIVE_STREAMS_KEY, user_id)
+        message_id, _added = await pipe.execute()
     logger.info(f"Added message {message_id} to {stream_key}")
     return message_id.decode()
+
+
+async def prune_idle_stream(redis: Redis, user_id: str) -> bool:
+    """Drop ``user_id`` from the active set once its stream is drained.
+
+    Returns True when the stream still holds something (or the check failed, so
+    the caller should keep looking at it). Atomic, see ``_PRUNE_STREAM_LUA``.
+    """
+    try:
+        kept = await redis.eval(
+            _PRUNE_STREAM_LUA,
+            2,
+            stream_key_for(user_id),
+            ACTIVE_STREAMS_KEY,
+            GROUP_NAME,
+            user_id,
+        )
+    except Exception:
+        logger.warning(f"Could not prune the active-stream index for {user_id}", exc_info=True)
+        return True
+    return bool(kept)
 
 
 async def ensure_consumer_group(redis: Redis, user_id: str):

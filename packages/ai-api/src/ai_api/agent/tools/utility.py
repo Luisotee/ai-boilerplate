@@ -1,9 +1,10 @@
+import ast
 import asyncio
+import math
 
 import pint
 import wikipediaapi
 from pydantic_ai import RunContext
-from simpleeval import simple_eval
 
 from ...config import settings
 from ...locale import t
@@ -13,6 +14,95 @@ from ..core import AgentDeps, agent
 # Wikimedia throttles generic placeholder user agents (HTTP 429, which wikipediaapi then
 # fails to parse), so identify the bot and point to the project, per their API etiquette.
 _REPO_URL = "https://github.com/Luisotee/ai-boilerplate"
+
+# Bounds for the calculator: the worker is shared, so a model-supplied expression
+# must not be able to burn CPU or memory (deep trees, 10**10**10, big ints).
+_MAX_EXPRESSION_CHARS = 200
+_MAX_AST_NODES = 100
+_MAX_EXPONENT = 100
+_MAX_RESULT_BITS = 1024
+
+#: A Wikipedia lookup that hangs must not hold this tool's caller forever; the
+#: tool answers like any failed lookup when the executor call overruns.
+_WIKIPEDIA_TIMEOUT_SECONDS = 15
+
+#: Unit strings are model-supplied and pint parses them (there is no internal
+#: time limit), so bound both the length and the parse time.
+_MAX_UNIT_CHARS = 64
+_UNIT_TIMEOUT_SECONDS = 2
+
+_BIN_OPS = {
+    ast.Add: lambda a, b: a + b,
+    ast.Sub: lambda a, b: a - b,
+    ast.Mult: lambda a, b: a * b,
+    ast.Div: lambda a, b: a / b,
+    ast.FloorDiv: lambda a, b: a // b,
+    ast.Mod: lambda a, b: a % b,
+}
+_UNARY_OPS = {
+    ast.UAdd: lambda a: +a,
+    ast.USub: lambda a: -a,
+}
+
+
+class _UnsafeExpression(ValueError):
+    """The expression is outside the calculator's allowed grammar or bounds."""
+
+
+def _check_result(value: float | int) -> float | int:
+    """Reject a result too large to represent or too long to format."""
+    if isinstance(value, int):
+        if value.bit_length() > _MAX_RESULT_BITS:
+            raise _UnsafeExpression("result too large")
+    elif not math.isfinite(value) or abs(value) > 1e308:
+        raise _UnsafeExpression("result out of range")
+    return value
+
+
+def _eval_node(node: ast.AST, depth: int) -> float | int:
+    if depth > _MAX_AST_NODES:
+        raise _UnsafeExpression("expression too deep")
+    if isinstance(node, ast.Expression):
+        return _eval_node(node.body, depth + 1)
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+            raise _UnsafeExpression("only numbers are allowed")
+        return _check_result(node.value)
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
+        return _check_result(_UNARY_OPS[type(node.op)](_eval_node(node.operand, depth + 1)))
+    if isinstance(node, ast.BinOp):
+        left = _eval_node(node.left, depth + 1)
+        right = _eval_node(node.right, depth + 1)
+        if isinstance(node.op, ast.Pow):
+            # Bound the exponent (and so the work) before evaluating: 10**10**10
+            # would otherwise allocate until the worker dies.
+            if abs(right) > _MAX_EXPONENT:
+                raise _UnsafeExpression("exponent too large")
+            try:
+                return _check_result(left**right)
+            except OverflowError as exc:
+                raise _UnsafeExpression("result out of range") from exc
+        op = _BIN_OPS.get(type(node.op))
+        if op is None:
+            raise _UnsafeExpression("operator not allowed")
+        try:
+            return _check_result(op(left, right))
+        except ZeroDivisionError as exc:
+            raise _UnsafeExpression("division by zero") from exc
+    raise _UnsafeExpression("expression not allowed")
+
+
+def _safe_eval(expression: str) -> float | int:
+    """Evaluate a numeric expression with no names, calls or unbounded work."""
+    if len(expression) > _MAX_EXPRESSION_CHARS:
+        raise _UnsafeExpression("expression too long")
+    try:
+        tree = ast.parse(expression, mode="eval")
+    except SyntaxError as exc:
+        raise _UnsafeExpression("invalid syntax") from exc
+    if sum(1 for _ in ast.walk(tree)) > _MAX_AST_NODES:
+        raise _UnsafeExpression("expression too complex")
+    return _eval_node(tree, 0)
 
 
 def _wikipedia_user_agent() -> str:
@@ -77,7 +167,7 @@ async def calculate(ctx: RunContext[AgentDeps], expression: str) -> str:
     logger.info("=" * 80)
 
     try:
-        result = simple_eval(expression)
+        result = _safe_eval(expression)
 
         logger.info(f"Calculation result: {result}")
         logger.info("=" * 80)
@@ -249,8 +339,10 @@ async def wikipedia_lookup(ctx: RunContext[AgentDeps], topic: str) -> str:
                 "url": page.fullurl,
             }
 
-        loop = asyncio.get_running_loop()
-        result = await loop.run_in_executor(None, _lookup)
+        result = await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(None, _lookup),
+            timeout=_WIKIPEDIA_TIMEOUT_SECONDS,
+        )
 
         if not result:
             logger.info(f"No Wikipedia article found for: {topic}")
@@ -266,6 +358,9 @@ async def wikipedia_lookup(ctx: RunContext[AgentDeps], topic: str) -> str:
 
         return formatted
 
+    except TimeoutError:
+        logger.warning(f"Wikipedia lookup timed out after {_WIKIPEDIA_TIMEOUT_SECONDS:.0f}s")
+        return "Wikipedia lookup failed. Please try again."
     except Exception as e:
         logger.error(f"Wikipedia lookup failed: {str(e)}", exc_info=True)
         logger.info("=" * 80)
@@ -306,6 +401,11 @@ async def convert_units(
     logger.info(f"   Value: {value} {from_unit} -> {to_unit}")
     logger.info("=" * 80)
 
+    if len(from_unit) > _MAX_UNIT_CHARS or len(to_unit) > _MAX_UNIT_CHARS:
+        error_msg = "Unknown unit: the unit name is too long."
+        logger.error(error_msg)
+        return error_msg
+
     try:
         # Run sync pint in executor (it's CPU-bound parsing)
         def _convert():
@@ -313,8 +413,10 @@ async def convert_units(
             converted = quantity.to(to_unit)
             return f"{value} {from_unit} = {converted.magnitude:.4g} {to_unit}"
 
-        loop = asyncio.get_running_loop()
-        result = await loop.run_in_executor(None, _convert)
+        result = await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(None, _convert),
+            timeout=_UNIT_TIMEOUT_SECONDS,
+        )
 
         logger.info(f"Conversion result: {result}")
         logger.info("=" * 80)
@@ -329,6 +431,10 @@ async def convert_units(
         return error_msg
     except pint.errors.UndefinedUnitError:
         error_msg = f"Unknown unit in '{from_unit}' or '{to_unit}'."
+        logger.error(error_msg)
+        return error_msg
+    except TimeoutError:
+        error_msg = f"Converting {from_unit} to {to_unit} took too long."
         logger.error(error_msg)
         return error_msg
     except Exception as e:

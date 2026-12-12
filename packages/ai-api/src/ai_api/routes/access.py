@@ -7,11 +7,11 @@ about 10 s, failing closed when it can't be fetched) and parse it with their
 byte-identical `utils/whitelist.ts`. See `docs/access-control.md`.
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from starlette.requests import Request
 
 from ..deps import limiter
-from ..runtime_config import runtime_config
+from ..runtime_config import RuntimeConfigUnavailable, runtime_config
 from ..schemas import WhitelistResponse
 
 router = APIRouter()
@@ -24,5 +24,13 @@ async def get_whitelist(request: Request):
 
     Empty means the whitelist is disabled. Returned unparsed, so the clients'
     matcher (`utils/whitelist.ts`) stays the one that parses it.
+
+    A 503 when the settings overlay cannot be read is deliberate: answering
+    with the empty env default would let every client treat a DB-configured
+    whitelist as disabled. The clients fail closed on a non-2xx answer.
     """
-    return WhitelistResponse(whitelist_phones=runtime_config.get("whitelist_phones") or "")
+    try:
+        raw = runtime_config.get_strict("whitelist_phones")
+    except RuntimeConfigUnavailable:
+        raise HTTPException(status_code=503, detail="Whitelist temporarily unavailable")
+    return WhitelistResponse(whitelist_phones=raw or "")

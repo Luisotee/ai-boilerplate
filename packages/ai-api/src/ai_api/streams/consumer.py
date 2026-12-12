@@ -30,10 +30,12 @@ from .delivery import (
     push_text_once,
 )
 from .manager import (
+    ACTIVE_STREAMS_KEY,
     GROUP_NAME,
     acknowledge_message,
     claim_orphaned_chat_entries,
     forget_consumer_group,
+    prune_idle_stream,
     read_stream_messages,
     start_heartbeat_thread,
     stream_entry_time_ms,
@@ -60,6 +62,18 @@ MAX_CONSECUTIVE_STREAM_ERRORS = 3
 #: existed) gains nothing from "please send it again".
 SILENT_EXPIRY_AGE_SECONDS = 24 * 3600
 
+#: Whether this process already ran the one-time keyspace seed for the
+#: active-stream index (see ``_seed_active_index``).
+_index_seeded = False
+
+#: Agent runs this worker starts at once. Discovery hands every active stream a
+#: task; without a gate, enough active identities run agent jobs simultaneously
+#: and saturate the event loop, the DB pool and the LLM budget, starving other
+#: users and the broadcast/PDF consumers sharing the process. Mirrors
+#: ``scheduled_sends/runner.py`` ``AGENT_RUN_CONCURRENCY``: the extra users wait
+#: (their entries stay in Redis) instead of running at once.
+AGENT_RUN_CONCURRENCY = 3
+
 
 def is_scheduled_entry(data: dict) -> bool:
     """Stream entries added by the scheduler (``trigger=scheduled``).
@@ -72,9 +86,43 @@ def is_scheduled_entry(data: dict) -> bool:
     return data.get(b"trigger") == b"scheduled"
 
 
+async def _seed_active_index(redis: Redis) -> None:
+    """One SCAN of existing ``stream:user:*`` keys into the index (upgrade path).
+
+    Streams created before the index existed (or while Redis persisted across
+    the deploy) are otherwise invisible to discovery. Runs once per process,
+    and only while the index is still empty.
+    """
+    global _index_seeded
+    if _index_seeded:
+        return
+    _index_seeded = True
+    try:
+        if await redis.scard(ACTIVE_STREAMS_KEY):
+            return
+        cursor = 0
+        while True:
+            cursor, keys = await redis.scan(cursor, match="stream:user:*", count=100)
+            if keys:
+                users = [(k.decode() if isinstance(k, bytes) else k).split(":")[-1] for k in keys]
+                await redis.sadd(ACTIVE_STREAMS_KEY, *users)
+            if cursor == 0:
+                break
+    except Exception:
+        # Not fatal: new writes keep the index complete; a lost pre-upgrade
+        # stream is recovered by its next message.
+        logger.warning("Could not seed the active-stream index from existing keys", exc_info=True)
+
+
 async def discover_active_streams(redis: Redis) -> set[str]:
     """
-    Discover user streams that have pending messages.
+    User streams that may hold work, read from the active-set index.
+
+    Producers (``manager.add_message_to_stream``, the scheduler) add a member to
+    ``streams:active`` on every write, so discovery no longer SCANs the whole
+    keyspace for every identity the bot has ever seen. Each member is
+    re-validated here: one whose stream has neither new nor pending entries is
+    dropped from the set, so it tracks current work.
 
     Args:
         redis: Redis client instance
@@ -83,43 +131,42 @@ async def discover_active_streams(redis: Redis) -> set[str]:
         Set of user IDs with pending or new messages
     """
     active_streams: set[str] = set()
-    cursor = 0
 
+    await _seed_active_index(redis)
     try:
-        while True:
-            try:
-                cursor, keys = await redis.scan(cursor, match="stream:user:*", count=100)
-                for key in keys:
-                    stream_key = key.decode() if isinstance(key, bytes) else key
-                    user_id = stream_key.split(":")[-1]
-
-                    # Check if stream has pending or new messages
-                    try:
-                        info = await redis.xpending(stream_key, GROUP_NAME)
-                        if info["pending"] > 0:
-                            active_streams.add(user_id)
-                            continue
-                    except Exception:
-                        # Consumer group may not exist yet
-                        pass
-
-                    # Check for new messages
-                    messages = await redis.xread(streams={stream_key: "0-0"}, count=1)
-                    if messages:
-                        active_streams.add(user_id)
-
-            except Exception as e:
-                logger.error(f"Error scanning for streams at cursor {cursor}: {e}")
-                # Continue with partial results
-                if cursor == 0:
-                    break
-
-            if cursor == 0:
-                break
-
+        members = await redis.smembers(ACTIVE_STREAMS_KEY)
     except Exception as e:
         logger.error(f"Fatal error discovering streams: {e}", exc_info=True)
         # Return partial results rather than crash
+        return active_streams
+
+    for member in members:
+        user_id = member.decode() if isinstance(member, bytes) else member
+        stream_key = f"stream:user:{user_id}"
+        try:
+            # Check if stream has pending messages
+            try:
+                info = await redis.xpending(stream_key, GROUP_NAME)
+                if info["pending"] > 0:
+                    active_streams.add(user_id)
+                    continue
+            except Exception:
+                # Consumer group may not exist yet
+                pass
+
+            # Check for new messages
+            messages = await redis.xread(streams={stream_key: "0-0"}, count=1)
+            if messages:
+                active_streams.add(user_id)
+                continue
+        except Exception as e:
+            logger.error(f"Error checking stream {stream_key}: {e}")
+            continue
+
+        # Nothing left on it: drop it from the index (a write re-adds it).
+        if await prune_idle_stream(redis, user_id):
+            # The atomic prune found work after all, or could not run.
+            active_streams.add(user_id)
 
     return active_streams
 
@@ -643,14 +690,19 @@ async def run_stream_consumer(redis: Redis):
                 active_streams = await discover_active_streams(redis)
 
                 # Process each user stream concurrently
-                # But each user's messages are processed sequentially
+                # But each user's messages are processed sequentially. The gate
+                # bounds how many of those runs execute at once (see
+                # AGENT_RUN_CONCURRENCY); the rest wait for their turn.
                 if active_streams:
                     # Convert set to list ONCE for deterministic ordering
                     users_list = list(active_streams)
+                    gate = asyncio.Semaphore(AGENT_RUN_CONCURRENCY)
 
-                    tasks = [
-                        process_user_stream(redis, user_id, running_flag) for user_id in users_list
-                    ]
+                    async def _bounded(user_id: str):
+                        async with gate:
+                            return await process_user_stream(redis, user_id, running_flag)
+
+                    tasks = [_bounded(user_id) for user_id in users_list]
                     # Use return_exceptions=True to prevent one failure from canceling all
                     results = await asyncio.gather(*tasks, return_exceptions=True)
 

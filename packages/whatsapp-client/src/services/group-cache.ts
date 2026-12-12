@@ -160,6 +160,37 @@ export async function getGroupMetadataBounded(
   }
 }
 
+/**
+ * The group's metadata from a FRESH lookup, never the cache (bounded like the
+ * cached path; a success warms the cache). For role/membership decisions: a
+ * cached participant list can be up to 5 minutes old, so a demoted admin or a
+ * removed member would still pass a cache read.
+ */
+export async function getGroupMetadataFresh(
+  sock: WASocket,
+  jid: string,
+  timeoutMs: number = FETCH_TIMEOUT_MS
+): Promise<GroupMetadata | undefined> {
+  const gen = generation;
+  let timer: NodeJS.Timeout | undefined;
+  const bounded = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => {
+      logger.warn({ jid, timeoutMs }, 'Live group metadata lookup timed out');
+      resolve(undefined);
+    }, timeoutMs);
+  });
+  try {
+    const data = await Promise.race([sock.groupMetadata(jid), bounded]);
+    if (data && gen === generation) cache.set(jid, hit(data));
+    return data;
+  } catch (error) {
+    logger.warn({ error, jid }, 'Live group metadata fetch failed');
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Fleet snapshot: every group the bot participates in
 // ---------------------------------------------------------------------------
@@ -188,16 +219,19 @@ export async function getParticipatingGroups(
   if (fleetInflight) return fleetInflight;
 
   const gen = generation;
-  const promise = (async () => {
+  const promise: Promise<Record<string, GroupMetadata>> = (async () => {
     const data = await sock.groupFetchAllParticipating();
     if (gen === generation) {
       fleet = { data, expiresAt: Date.now() + FLEET_TTL_MS };
       for (const meta of Object.values(data)) cache.set(meta.id, hit(meta));
     }
     return data;
-  })().finally(() => {
-    fleetInflight = null;
-  });
+  })()
+    // Only delete our OWN entry: an invalidation drops it and a newer fetch may
+    // already have taken its place (which must not be cleared by this one).
+    .finally(() => {
+      if (fleetInflight === promise) fleetInflight = null;
+    });
 
   fleetInflight = promise;
   return promise;
@@ -233,6 +267,8 @@ export function invalidateGroup(jid: string): void {
   // than join it.
   inflight.delete(jid);
   fleet = null;
+  // The fleet fetch already in flight read the pre-change snapshot too.
+  fleetInflight = null;
 }
 
 /** Drop everything — call on socket teardown/relink, and in tests. */

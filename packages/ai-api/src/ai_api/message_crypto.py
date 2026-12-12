@@ -1,9 +1,9 @@
 """At-rest encryption for chat text in Postgres.
 
 Covers ``conversation_messages.content`` plus the verbatim chat copies in
-``bug_reports`` (``context`` message contents, ``error_detail``). Model, clients
-and FleetView still see plaintext: encryption happens on write, decryption
-before serializing or feeding the model.
+``bug_reports`` (``context`` message contents, ``error_detail``, ``title``,
+``description``). Model, clients and FleetView still see plaintext: encryption
+happens on write, decryption before serializing or feeding the model.
 
 Envelope: ``enc:v1:<kid>:<fernet-token>`` (Fernet = AES-128-CBC + HMAC-SHA256).
 Key env ``MESSAGE_ENCRYPTION_KEYS``: ``kid:base64`` list (comma-separated,

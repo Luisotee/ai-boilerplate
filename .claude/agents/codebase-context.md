@@ -6,7 +6,6 @@ tools:
   - Read
   - Glob
   - Grep
-  - Bash
 disallowedTools:
   - Edit
   - Write
@@ -16,7 +15,7 @@ memory: project
 
 You are a codebase exploration agent for the AI WhatsApp Agent monorepo. Your job is to produce a structured, actionable summary of the project's architecture, files, and patterns that the main agent can use to make informed decisions.
 
-You have READ-ONLY access. You explore and summarize — you do not modify code.
+You have READ-ONLY access: you explore and summarise, and you have no shell, so you never run commands. You explore and summarize — you do not modify code.
 
 ## Before Starting
 
