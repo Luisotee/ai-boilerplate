@@ -5,7 +5,6 @@ Handles commands like /settings, /tts on, /stt lang es, etc.
 Commands are intercepted before reaching the AI agent.
 """
 
-import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,9 +43,28 @@ def strip_leading_mentions(message: str) -> str:
     """Strip @mentions from the beginning of message for command parsing.
 
     Handles group chat messages where users mention the bot before commands,
-    e.g., "@BotName /settings" -> "/settings"
+    e.g., "@BotName /settings" -> "/settings". One linear pass over the string:
+    the regex it replaces (`^(@\\S+\\s*)+`) backtracks exponentially on
+    adversarial input, and group text comes straight from users.
     """
-    return re.sub(r"^(@\S+\s*)+", "", message).strip()
+    index = 0
+    length = len(message)
+    while index < length and message[index] == "@":
+        # A mention runs to the next whitespace (a `@` inside it stays part of
+        # the same token, as `\S+` did).
+        end = index + 1
+        while end < length and not message[end].isspace():
+            end += 1
+        if end == index + 1:
+            break  # a bare '@' is not a mention
+        following = end
+        while following < length and message[following].isspace():
+            following += 1
+        if following < length and message[following] == "@":
+            index = following
+            continue
+        return message[following:].strip()
+    return message[index:].strip()
 
 
 def strip_command_suffix(message: str) -> str:

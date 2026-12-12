@@ -6,12 +6,25 @@ import { getGroupMetadataBounded } from './group-cache.js';
 /** Longest an admin lookup may hold up a reply; a timeout counts as not-admin. */
 export const ADMIN_LOOKUP_TIMEOUT_MS = 3_000;
 
+/**
+ * Strips leading `@mention` tokens: what `^(@\S+\s*)+` matched, but in one
+ * linear pass. A nested quantifier over `\S+` backtracks exponentially on
+ * adversarial input, and group text comes straight from users.
+ */
+function stripLeadingMentions(text: string): string {
+  let rest = text;
+  while (rest.startsWith('@')) {
+    const ws = rest.search(/\s/);
+    if (ws === -1) return rest.length === 1 ? rest : ''; // one mention to the end
+    if (ws === 1) return rest; // a bare '@' is not a mention, so nothing strips
+    rest = rest.slice(ws).trimStart();
+  }
+  return rest;
+}
+
 /** Mirrors the AI API's `is_command`: a `/` after any leading @mentions. */
 export function looksLikeCommand(text: string): boolean {
-  return text
-    .replace(/^(@\S+\s*)+/, '')
-    .trimStart()
-    .startsWith('/');
+  return stripLeadingMentions(text).trimStart().startsWith('/');
 }
 
 /**
@@ -20,10 +33,10 @@ export function looksLikeCommand(text: string): boolean {
  * looked up live: confirming a destructive action must never trust a cached
  * role (a demoted admin would otherwise keep the power for the cache's TTL).
  */
-const GROUP_CONFIRMATION_RE = /^(?:@\S+\s*)*\/?(?:confirm|confirmar)\s+\d{4,8}\s*$/i;
+const GROUP_CONFIRMATION_RE = /^\/?(?:confirm|confirmar)\s+\d{4,8}\s*$/i;
 
 export function looksLikeGroupConfirmation(text: string): boolean {
-  return GROUP_CONFIRMATION_RE.test(text.trim());
+  return GROUP_CONFIRMATION_RE.test(stripLeadingMentions(text.trim()));
 }
 
 /**
