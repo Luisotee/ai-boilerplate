@@ -21,8 +21,8 @@ The Baileys handler, Cloud handler and Baileys multipart-route workflows are in 
 
 ## Monthly dependency refresh (`.github/workflows/dependency-refresh.yml`)
 1. Runs on the 1st of each month (06:00 UTC) and on `workflow_dispatch` (Actions tab → "Monthly dependency refresh" → Run workflow)
-2. Refreshes within caret ranges only: `uv lock --upgrade` (ai-api) + `pnpm update -r -w` (workspace root, including the root devDependencies), then `pnpm install --no-frozen-lockfile`
+2. Refreshes dependencies: `uv lock --upgrade` (ai-api) + `pnpm update -r -w` (workspace root, including the root devDependencies), then `pnpm install --no-frozen-lockfile`. The pnpm side stays within caret ranges; `pyproject.toml` declares floors only, so the uv side can cross majors (reviewed in the PR)
 3. Runs the CI checks in-job (ESLint, Prettier check, `pnpm -r build`, Ruff check + format check); the PR only opens when everything passes
 4. Pushes to the single `chore/dependency-refresh` branch (force-with-lease) and opens one PR against `main`; if the branch's PR is already open it is updated, and if nothing changed no PR is opened
-5. Majors never ride along: caret ranges pin TypeScript 5.x, vitest 5.x, `sentry-sdk<4`, `google-genai` within pydantic-ai's `>=2.34,<3`, CI pins Python 3.11 and the Dockerfiles pin `node:22-alpine`. A major (Python/Node/TS) is always a deliberate manual PR
+5. TypeScript majors never ride along: caret ranges pin TypeScript 5.x and vitest 5.x. Python majors can ride along on the uv side (floors only; pydantic-ai's google extra now allows `google-genai>=2.34,<4`, so google-genai 3.x is in range) and are caught in PR review. CI pins Python 3.13 and the Dockerfiles pin `node:22-alpine`; a runtime-image major is always a deliberate manual PR
 6. Weekly Dependabot PRs stay as-is (`dependabot.yml`, minor/patch groups + cooldown); the monthly job is the consolidation point, not a replacement

@@ -1,11 +1,12 @@
 name: Monthly dependency refresh
 
-# One consolidated minor/patch refresh per month across pnpm + uv, on top of
-# the weekly Dependabot PRs (see .github/dependabot.yml). Caret ranges in
-# package.json / pyproject.toml keep majors out: TypeScript stays 5.x, vitest
-# 5.x, and the Python and Node runtime images stay pinned (CI pins Python
-# 3.13, Dockerfiles pin node:22-alpine). A major bump is always a deliberate manual PR, never from
-# this job.
+# One consolidated refresh per month across pnpm + uv, on top of the weekly
+# Dependabot PRs (see .github/dependabot.yml). Caret ranges in package.json
+# keep TypeScript majors out (TypeScript stays 5.x, vitest 5.x);
+# pyproject.toml declares floors only, so the uv side can cross majors and is
+# caught in PR review. The Python and Node runtime images stay pinned (CI
+# pins Python 3.13, Dockerfiles pin node:22-alpine): a runtime-image bump is
+# always a deliberate manual PR, never from this job.
 on:
   schedule:
     # 06:00 UTC on the 1st of each month (03:00 Brasilia).
