@@ -3,9 +3,8 @@ name: Monthly dependency refresh
 # One consolidated minor/patch refresh per month across pnpm + uv, on top of
 # the weekly Dependabot PRs (see .github/dependabot.yml). Caret ranges in
 # package.json / pyproject.toml keep majors out: TypeScript stays 5.x, vitest
-# 5.x, the Python and
-# Node runtime images stay pinned (CI pins Python 3.11, Dockerfiles pin
-# node:22-alpine). A major bump is always a deliberate manual PR, never from
+# 5.x, and the Python and Node runtime images stay pinned (CI pins Python
+# 3.13, Dockerfiles pin node:22-alpine). A major bump is always a deliberate manual PR, never from
 # this job.
 on:
   schedule:
@@ -44,7 +43,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: "3.11"
+          python-version: "3.13"
           enable-cache: true
 
       - name: Upgrade Python lockfile
@@ -88,8 +87,8 @@ jobs:
           print(f"{path}: {count} reference(s) to {ref} now at {digest}")
           PY
           }
-          pin packages/ai-api/Dockerfile python:3.11-slim-trixie \
-            "$(digest_of python:3.11-slim-trixie)"
+          pin packages/ai-api/Dockerfile python:3.13-slim-trixie \
+            "$(digest_of python:3.13-slim-trixie)"
           pin packages/ai-api/Dockerfile ghcr.io/astral-sh/uv:0.13.15 \
             "$(digest_of ghcr.io/astral-sh/uv:0.13.15)"
           node_digest="$(digest_of node:22-alpine)"

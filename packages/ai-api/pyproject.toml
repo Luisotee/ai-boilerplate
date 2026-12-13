@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
+    "audioop-lts>=0.2.2 ; python_full_version >= '3.13'",
     "croniter>=7.0.0",
     "cryptography>=51.0.0",
     "ddgs>=9.10.0",
