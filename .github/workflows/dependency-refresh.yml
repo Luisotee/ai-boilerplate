@@ -58,11 +58,11 @@ jobs:
         run: pnpm install --no-frozen-lockfile
 
       # A digest pin never moves on its own, so without this step the Docker base
-      # images in packages/ai-api/Dockerfile would stay frozen forever (a
-      # security rebuild of python or uv would never reach a deployment).
-      # `imagetools inspect` reads the registry's manifest list without pulling.
-      # Non-fatal: a registry hiccup must not block the lockfile PR; the warning
-      # annotation still shows up in the run.
+      # images would stay frozen forever (a security rebuild of python, uv or
+      # node would never reach a deployment). `imagetools inspect` reads the
+      # registry's manifest list without pulling. Non-fatal: a registry hiccup
+      # must not block the lockfile PR; the warning annotation still shows up in
+      # the run.
       - name: Refresh pinned base-image digests
         continue-on-error: true
         run: |
@@ -92,6 +92,16 @@ jobs:
             "$(digest_of python:3.11-slim-trixie)"
           pin packages/ai-api/Dockerfile ghcr.io/astral-sh/uv:0.13.15 \
             "$(digest_of ghcr.io/astral-sh/uv:0.13.15)"
+          node_digest="$(digest_of node:22-alpine)"
+          for dockerfile in \
+            packages/whatsapp-client/Dockerfile \
+            packages/whatsapp-cloud/Dockerfile \
+            packages/telegram-client/Dockerfile; do
+            pin "$dockerfile" node:22-alpine "$node_digest"
+          done
+          pin docker-compose.yml adminer:latest "$(digest_of adminer:latest)"
+          pin docker-compose.yml ghcr.io/speaches-ai/speaches:latest-cpu \
+            "$(digest_of ghcr.io/speaches-ai/speaches:latest-cpu)"
 
       # Same checks as CI: the PR only opens when everything passes.
       - name: Lint (ESLint)
