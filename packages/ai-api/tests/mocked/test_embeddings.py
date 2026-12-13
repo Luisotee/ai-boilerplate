@@ -1,6 +1,6 @@
 """Tests for the embedding generation service."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from google.genai import types as genai_types
@@ -22,6 +22,10 @@ from ai_api.embeddings import (
 def mock_genai_client():
     """Create a mock Google GenAI client."""
     client = MagicMock()
+    # EmbeddingService awaits client.aio...; alias models so the sync-path
+    # assertions below (mock.models.embed_content) hit the same AsyncMock.
+    client.aio.models.embed_content = AsyncMock()
+    client.models = client.aio.models
     return client
 
 
