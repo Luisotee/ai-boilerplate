@@ -164,7 +164,9 @@ def create_embedding_service(api_key: str) -> EmbeddingService | None:
         return None
 
     try:
-        client = genai.Client(api_key=api_key)
+        # api_version="v1beta": google-genai 3 defaults to v1; pin the version
+        # this client has always used so the bump changes nothing on the wire.
+        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(api_version="v1beta"))
         return EmbeddingService(client)
     except Exception as e:
         logger.error(f"Failed to create embedding service: {str(e)}", exc_info=True)

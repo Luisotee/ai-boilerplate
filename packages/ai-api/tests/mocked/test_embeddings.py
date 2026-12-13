@@ -1,8 +1,9 @@
 """Tests for the embedding generation service."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from google.genai import types as genai_types
 
 from ai_api.embeddings import (
     EMBEDDING_DIMENSIONS,
@@ -21,6 +22,10 @@ from ai_api.embeddings import (
 def mock_genai_client():
     """Create a mock Google GenAI client."""
     client = MagicMock()
+    # EmbeddingService awaits client.aio...; alias models so the sync-path
+    # assertions below (mock.models.embed_content) hit the same AsyncMock.
+    client.aio.models.embed_content = AsyncMock()
+    client.models = client.aio.models
     return client
 
 
@@ -251,7 +256,10 @@ class TestCreateEmbeddingService:
         mock_client_cls.return_value = MagicMock()
         result = create_embedding_service("valid-key")
         assert isinstance(result, EmbeddingService)
-        mock_client_cls.assert_called_once_with(api_key="valid-key")
+        mock_client_cls.assert_called_once_with(
+            api_key="valid-key",
+            http_options=genai_types.HttpOptions(api_version="v1beta"),
+        )
 
     @patch("ai_api.embeddings.genai.Client")
     def test_client_creation_failure_returns_none(self, mock_client_cls):

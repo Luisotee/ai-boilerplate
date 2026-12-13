@@ -12,6 +12,11 @@ updates:
     open-pull-requests-limit: 3
     cooldown:
       default-days: 7
+    # TypeScript 7 is a native (Go) rewrite with a different compiler; taking
+    # it is a deliberate migration, not a weekly bump.
+    ignore:
+      - dependency-name: "typescript"
+        versions: [">= 7"]
     groups:
       npm-minor-patch:
         patterns: ["*"]
@@ -55,12 +60,17 @@ updates:
     open-pull-requests-limit: 3
     cooldown:
       default-days: 7
+    # Node 25+ is a deliberate runtime move (the clients pin node:22-alpine),
+    # not a weekly bump.
+    ignore:
+      - dependency-name: "node"
+        versions: [">= 25"]
     groups:
       docker-minor-patch:
         # Keep the Python runtime image out of the grouped bump: Dependabot
-        # reads "python:3.11-*" as semver, so 3.11 -> 3.12 is a "minor" and
+        # reads "python:3.13-*" as semver, so 3.13 -> 3.14 is a "minor" and
         # would otherwise ride along with the node patches, changing the
-        # interpreter without CI noticing (CI pins Python 3.11). It arrives as
+        # interpreter without CI noticing (CI pins Python 3.13). It arrives as
         # its own PR instead, for a deliberate review.
         exclude-patterns: ["python*"]
         patterns: ["*"]
