@@ -42,7 +42,9 @@ async def tool_name(ctx: RunContext[AgentDeps], param: str) -> str:
     """
     logger.info("=" * 80)
     logger.info("TOOL CALLED: tool_name")
-    logger.info(f"   Param: '{param}'")
+    # Arguments can carry user content (a message, a query, a memory): log their
+    # shape, never their value.
+    logger.info(f"   Param: {type(param).__name__} ({len(str(param))} chars)")
     logger.info("=" * 80)
 
     try:
