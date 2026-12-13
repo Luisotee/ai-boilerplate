@@ -103,6 +103,32 @@ function scrubRequest<
   return event;
 }
 
+/**
+ * Tracing is off by default (`SENTRY_TRACES_SAMPLE_RATE=0`), but with it on a
+ * span carries the outgoing URL in its description (`…/bot<id>:<secret>/…`) and
+ * free-form values in its data, so the event hooks alone would leave a second
+ * way out. Scrub descriptions and string data the same way as an event.
+ */
+function scrubSpan<
+  T extends {
+    description?: string;
+    data?: Record<string, unknown>;
+  },
+>(span: T): T {
+  if (typeof span.description === 'string') {
+    span.description = scrubText(span.description);
+  }
+  for (const [key, value] of Object.entries(span.data ?? {})) {
+    if (!span.data) break;
+    if (typeof value === 'string') {
+      span.data[key] = scrubText(value);
+    } else if (Array.isArray(value)) {
+      span.data[key] = value.map((item) => (typeof item === 'string' ? scrubText(item) : item));
+    }
+  }
+  return span;
+}
+
 if (dsn) {
   Sentry.init({
     dsn,
@@ -113,7 +139,8 @@ if (dsn) {
     integrations: [Sentry.httpIntegration({ maxIncomingRequestBodySize: 'none' })],
     beforeSend: scrubRequest,
     beforeSendTransaction: scrubRequest,
+    beforeSendSpan: scrubSpan,
   });
 }
 
-export { Sentry, scrubRequest };
+export { Sentry, scrubRequest, scrubSpan };

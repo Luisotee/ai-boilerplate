@@ -261,8 +261,11 @@ async def process_chat_job_direct(
                 # The same file is already parsed in this chat (routes/chat.py
                 # reused the completed copy): the agent must search it instead of
                 # answering from the filename or from the earlier "not ready"
-                # acknowledgement still in history.
+                # acknowledgement still in history. The user's own row is kept
+                # out of history, so their caption/question must travel with it.
                 message = t("document.ready_prompt", filename=document_filename)
+                if raw_user_text:
+                    message = f"{message}\n\n{raw_user_text}"
 
             # Step 3: Prepare agent dependencies
             agent_deps = AgentDeps(

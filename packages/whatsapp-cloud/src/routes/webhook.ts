@@ -24,7 +24,12 @@ import { isWhitelisted } from '../utils/whitelist.js';
 import { getLiveWhitelist } from '../services/live-whitelist.js';
 import { phoneToJid } from '../utils/jid.js';
 import { allowUnauthenticatedRequest } from '../utils/unauth-budget.js';
-import { releaseWebhookSlot, reserveWebhookSlot } from '../utils/webhook-limits.js';
+import {
+  releaseSenderSlot,
+  releaseWebhookBatchSlot,
+  reserveSenderSlot,
+  reserveWebhookBatchSlot,
+} from '../utils/webhook-limits.js';
 import { isFirstDelivery } from '../utils/seen-messages.js';
 
 // One whitelisted sender's messages per minute; a human chat stays far below it.
@@ -154,20 +159,22 @@ export async function registerWebhookRoutes(app: FastifyInstance) {
       }
 
       // A batch holds its slots through downloads, transcription and the AI poll,
-      // so it is bounded globally and per sender. Reserve one slot per distinct
-      // sender: a payload is not guaranteed to carry a single sender, and the
-      // per-sender cap must not be dodged by mixing a busy phone's message into
-      // a batch that starts with someone else's. Reserve before acknowledging:
-      // with no slot free, a non-2xx makes Meta retry this batch (a 200
-      // followed by a dropped payload would lose it).
+      // so it is bounded globally (one slot per batch) and per sender. Reserve
+      // before acknowledging: with no slot free, a non-2xx makes Meta retry this
+      // batch (a 200 followed by a dropped payload would lose it). A sender at
+      // its cap only refuses the batch when no sender in it has room, so a
+      // multi-sender payload can never become impossible to accept.
       const senders = [...new Set(extracted.map((item) => getSenderPhone(item.message)))];
+      if (!reserveWebhookBatchSlot()) {
+        return reply.code(503).send({ error: 'Busy' });
+      }
       const reserved: string[] = [];
       for (const sender of senders) {
-        if (!reserveWebhookSlot(sender)) {
-          for (const held of reserved) releaseWebhookSlot(held);
-          return reply.code(503).send({ error: 'Busy' });
-        }
-        reserved.push(sender);
+        if (reserveSenderSlot(sender)) reserved.push(sender);
+      }
+      if (reserved.length === 0) {
+        releaseWebhookBatchSlot();
+        return reply.code(503).send({ error: 'Busy' });
       }
       // Fire and forget, inside the reserved slots: many signed webhooks can
       // arrive at once and each one holds downloads and an AI poll open.
@@ -176,7 +183,8 @@ export async function registerWebhookRoutes(app: FastifyInstance) {
           logger.error({ error }, 'Error processing webhook messages');
         })
         .finally(() => {
-          for (const sender of reserved) releaseWebhookSlot(sender);
+          releaseWebhookBatchSlot();
+          for (const sender of reserved) releaseSenderSlot(sender);
         });
 
       return reply.code(200).send('EVENT_RECEIVED');

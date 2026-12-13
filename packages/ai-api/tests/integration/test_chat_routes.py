@@ -1161,7 +1161,7 @@ class TestChatPdfSizeCap:
     @patch("ai_api.main.init_db")
     @patch("ai_api.main.get_arq_redis", new_callable=AsyncMock)
     @patch("ai_api.main.cleanup_expired_documents")
-    async def test_oversized_pdf_is_413_and_the_dedup_claim_is_released(
+    async def test_oversized_pdf_is_answered_and_the_dedup_claim_is_kept(
         self, mock_cleanup, mock_redis, mock_init_db
     ):
         import base64
@@ -1178,7 +1178,8 @@ class TestChatPdfSizeCap:
             "message": "read this",
             "conversation_type": "private",
             "whatsapp_message_id": "WAMID-BIG",
-            "document_data": base64.b64encode(b"x" * (2 * 1024 * 1024 + 1)).decode(),
+            # A real PDF header, so the size check is what refuses it.
+            "document_data": base64.b64encode(b"%PDF-1.7\n" + b"x" * (2 * 1024 * 1024)).decode(),
             "document_mimetype": "application/pdf",
             "document_filename": "big.pdf",
         }
@@ -1189,7 +1190,7 @@ class TestChatPdfSizeCap:
             patch("ai_api.routes.chat.get_or_create_user", return_value=user),
             patch("ai_api.routes.chat._record_client"),
             patch("ai_api.routes.chat.create_embedding_service", return_value=None),
-            patch("ai_api.routes.chat.save_message", return_value=saved),
+            patch("ai_api.routes.chat.save_message", return_value=saved) as mock_save,
             patch("ai_api.routes.chat.add_message_to_stream", new_callable=AsyncMock) as mock_xadd,
         ):
             app = _get_app_with_db_override(_make_mock_db())
@@ -1200,13 +1201,19 @@ class TestChatPdfSizeCap:
                     response = await client.post("/chat/enqueue", json=body, headers=AUTH_HEADERS)
                     from ai_api.services.dedup import claim_inbound
 
-                    # Released: a redelivery of the same message id can claim again.
-                    assert await claim_inbound(fake, TEST_JID, "WAMID-BIG") is True
+                    # Kept: the refusal is a delivered reply, not a failure, so a
+                    # redelivery of the same message id must not answer twice.
+                    assert await claim_inbound(fake, TEST_JID, "WAMID-BIG") is False
             finally:
                 _cleanup_overrides()
 
-        assert response.status_code == 413
-        assert "Maximum: 2 MB" in response.json()["detail"]
+        # The refusal reaches the user as a normal reply, before the turn is
+        # saved and without queueing a job.
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["is_command"] is True
+        assert "2 MB" in payload["response"]
+        mock_save.assert_not_called()
         mock_xadd.assert_not_awaited()
 
 

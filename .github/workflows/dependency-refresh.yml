@@ -118,16 +118,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if git status --porcelain | grep -q .; then
+          # A dependency's install script can plant .git/hooks (post-checkout,
+          # pre-commit, pre-push) or a core.fsmonitor in .git/config, and this
+          # whole step has GH_TOKEN in its environment. Every git call below
+          # ignores hooks and fsmonitor, not just the commit, so nothing planted
+          # by an unreviewed package version runs with the token.
+          git_() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+          if git_ status --porcelain | grep -q .; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git checkout -B chore/dependency-refresh
-            git add -A
-            # An install script from an unreviewed dependency version can plant
-            # .git/hooks/pre-commit or pre-push; those would run here with
-            # GH_TOKEN in the environment. Ignore hooks entirely, and skip
-            # --no-verify on both commands as a second guard.
-            git -c core.hooksPath=/dev/null commit --no-verify \
+            git_ checkout -B chore/dependency-refresh
+            git_ add -A
+            git_ commit --no-verify \
               -m "chore(deps): monthly dependency refresh"
             remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
             # A single-branch clone keeps no remote-tracking ref for this
@@ -135,8 +137,8 @@ jobs:
             # bare --force-with-lease then expects the branch to be absent and
             # rejects the push whenever it exists. Read the remote SHA and pass
             # it explicitly; an empty value means "the branch must not exist".
-            expect="$(git ls-remote --heads "$remote" refs/heads/chore/dependency-refresh | cut -f1)"
-            git push --no-verify --force-with-lease="refs/heads/chore/dependency-refresh:${expect}" \
+            expect="$(git_ ls-remote --heads "$remote" refs/heads/chore/dependency-refresh | cut -f1)"
+            git_ push --no-verify --force-with-lease="refs/heads/chore/dependency-refresh:${expect}" \
               "$remote" HEAD:refs/heads/chore/dependency-refresh
             if [ "$(gh pr list --head chore/dependency-refresh --state open --json number -q 'length')" -gt 0 ]; then
               echo "Refresh PR already open."

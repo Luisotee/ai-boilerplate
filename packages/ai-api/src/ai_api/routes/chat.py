@@ -621,7 +621,11 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                 chat_pdf = _plan_chat_pdf(db, chat_request)
             except _ChatPdfRefused as refusal:
                 logger.info("Chat PDF refused for %s: %s", chat_request.whatsapp_jid, refusal)
-                return CommandResponse(is_command=True, response=str(refusal))
+                return CommandResponse(
+                    is_command=True,
+                    response=str(refusal),
+                    contained_credentials=turn.contained_credentials,
+                )
 
         # For image messages, store with [Image] marker for history context
         if has_image:
