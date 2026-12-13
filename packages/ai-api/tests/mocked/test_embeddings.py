@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from google.genai import types as genai_types
 
 from ai_api.embeddings import (
     EMBEDDING_DIMENSIONS,
@@ -251,7 +252,10 @@ class TestCreateEmbeddingService:
         mock_client_cls.return_value = MagicMock()
         result = create_embedding_service("valid-key")
         assert isinstance(result, EmbeddingService)
-        mock_client_cls.assert_called_once_with(api_key="valid-key")
+        mock_client_cls.assert_called_once_with(
+            api_key="valid-key",
+            http_options=genai_types.HttpOptions(api_version="v1beta"),
+        )
 
     @patch("ai_api.embeddings.genai.Client")
     def test_client_creation_failure_returns_none(self, mock_client_cls):

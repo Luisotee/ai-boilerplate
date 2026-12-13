@@ -101,7 +101,11 @@ def create_genai_client(api_key: str | None) -> genai.Client | None:
         client = genai.Client(
             api_key=api_key,
             # Explicit deadline: no default timeout exists for non-streaming calls.
-            http_options=types.HttpOptions(timeout=TTS_TIMEOUT_SECONDS * 1000),
+            # api_version="v1beta": google-genai 3 defaults to v1, but the TTS
+            # preview model only exists on v1beta.
+            http_options=types.HttpOptions(
+                timeout=TTS_TIMEOUT_SECONDS * 1000, api_version="v1beta"
+            ),
         )
         logger.info(f"Gemini TTS client initialized (model: {settings.tts_model})")
         return client

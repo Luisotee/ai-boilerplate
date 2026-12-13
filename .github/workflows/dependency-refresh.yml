@@ -3,7 +3,7 @@ name: Monthly dependency refresh
 # One consolidated minor/patch refresh per month across pnpm + uv, on top of
 # the weekly Dependabot PRs (see .github/dependabot.yml). Caret ranges in
 # package.json / pyproject.toml keep majors out: TypeScript stays 5.x, vitest
-# 5.x, google-genai stays <3 (pydantic-ai requires >=2.34,<3), the Python and
+# 5.x, the Python and
 # Node runtime images stay pinned (CI pins Python 3.11, Dockerfiles pin
 # node:22-alpine). A major bump is always a deliberate manual PR, never from
 # this job.
