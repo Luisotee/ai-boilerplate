@@ -86,7 +86,10 @@ def get_batch_context_messages(
     db: Session, matched_messages: list[ConversationMessage], window_size: int
 ) -> dict[str, dict]:
     """
-    Retrieve context for multiple messages in a single query (eliminates N+1).
+    Retrieve a bounded context window for each matched message.
+
+    Runs two limited queries per match (before/after) instead of one range query
+    over the whole span between the earliest and latest match.
 
     Args:
         db: Database session
@@ -101,77 +104,46 @@ def get_batch_context_messages(
 
     user_id = matched_messages[0].user_id
 
-    # Find the range of timestamps we need context for
-    matched_timestamps = [msg.timestamp for msg in matched_messages]
-    earliest_match = min(matched_timestamps)
-    latest_match = max(matched_timestamps)
-
-    # Query for boundary timestamps (earliest context start, latest context end)
-    # This avoids fetching the entire conversation history
-    earliest_context_start = (
-        db.query(ConversationMessage.timestamp)
-        .filter(
-            ConversationMessage.user_id == user_id,
-            ConversationMessage.timestamp < earliest_match,
-        )
-        .order_by(ConversationMessage.timestamp.desc())
-        .limit(window_size)
-        .all()
-    )
-
-    latest_context_end = (
-        db.query(ConversationMessage.timestamp)
-        .filter(
-            ConversationMessage.user_id == user_id,
-            ConversationMessage.timestamp > latest_match,
-        )
-        .order_by(ConversationMessage.timestamp.asc())
-        .limit(window_size)
-        .all()
-    )
-
-    # Determine actual boundary timestamps (handle sparse context gracefully)
-    if earliest_context_start:
-        min_timestamp = earliest_context_start[-1].timestamp  # Oldest message in context
-    else:
-        min_timestamp = earliest_match  # No messages before, use earliest match
-
-    if latest_context_end:
-        max_timestamp = latest_context_end[-1].timestamp  # Newest message in context
-    else:
-        max_timestamp = latest_match  # No messages after, use latest match
-
-    # Single query to fetch all context messages in the range
-    all_context_messages = (
-        db.query(ConversationMessage)
-        .filter(
-            ConversationMessage.user_id == user_id,
-            ConversationMessage.timestamp >= min_timestamp,
-            ConversationMessage.timestamp <= max_timestamp,
-        )
-        .order_by(ConversationMessage.timestamp)
-        .all()
-    )
-
     from sqlalchemy.orm.attributes import set_committed_value
 
     from ..message_crypto import decrypt_text as _decrypt_batch
 
-    for m in all_context_messages:
-        # Attached row: don't mark it dirty with decrypted plaintext.
-        set_committed_value(m, "content", _decrypt_batch(m.content))
+    def _decrypt(rows: list[ConversationMessage]) -> list[ConversationMessage]:
+        for row in rows:
+            # Attached row: don't mark it dirty with decrypted plaintext.
+            set_committed_value(row, "content", _decrypt_batch(row.content))
+        return rows
 
-    logger.info(
-        f"Batch context fetch: {len(all_context_messages)} messages for {len(matched_messages)} matches"
-    )
-
-    # Group messages by their matched message (Python slicing handles exact window_size)
-    result = {}
+    # One bounded query per match and side. A single range query from the
+    # earliest match to the latest one would load (and decrypt) everything in
+    # between, however sparse the matches are.
+    result: dict[str, dict] = {}
     for msg in matched_messages:
-        before = [m for m in all_context_messages if m.timestamp < msg.timestamp][-window_size:]
-        after = [m for m in all_context_messages if m.timestamp > msg.timestamp][:window_size]
+        before = _decrypt(
+            db.query(ConversationMessage)
+            .filter(
+                ConversationMessage.user_id == user_id,
+                ConversationMessage.timestamp < msg.timestamp,
+            )
+            .order_by(ConversationMessage.timestamp.desc())
+            .limit(window_size)
+            .all()
+        )[::-1]
+        after = _decrypt(
+            db.query(ConversationMessage)
+            .filter(
+                ConversationMessage.user_id == user_id,
+                ConversationMessage.timestamp > msg.timestamp,
+            )
+            .order_by(ConversationMessage.timestamp.asc())
+            .limit(window_size)
+            .all()
+        )
         result[str(msg.id)] = {"before": before, "after": after}
 
+    logger.info(
+        f"Batch context fetch: {len(matched_messages)} matches, {window_size} messages per side"
+    )
     return result
 
 
@@ -405,11 +377,15 @@ def format_conversation_message(msg: ConversationMessage, is_match: bool = False
     # Add role
     parts.append(f"[{msg.role.upper()}]")
 
-    # Add content
+    # Add content. Neutralise line starts and collapse the sender name exactly as
+    # format_transcript does: a stored message is data, and a continuation line
+    # at column 0 would read as a separate formatted turn.
+    content = _one_line_each((msg.content or "").strip())
     if msg.sender_name:
-        parts.append(f"{msg.sender_name}: {msg.content}")
+        name = " ".join(msg.sender_name.split())
+        parts.append(f"{name}: {content}")
     else:
-        parts.append(msg.content)
+        parts.append(content)
 
     return " ".join(parts)
 
@@ -434,6 +410,20 @@ def _one_line_each(text: str) -> str:
     return "\n  ".join(text.splitlines()) if "\n" in text or "\r" in text else text
 
 
+def _file_speaker(name: str, reserved: set[str]) -> str:
+    """Quote a sender name that would otherwise read as a fixed speaker label.
+
+    A member can set their display name to ``BOT_NAME`` (default ``Assistant``)
+    or to the private-chat user label; rendered as ``Assistant: …`` their line
+    would be indistinguishable from the bot's own. Quoting keeps the line
+    visibly a user line without hiding the name.
+    """
+    collapsed = " ".join(name.split())
+    if collapsed and collapsed.casefold() in reserved:
+        return f'"{collapsed}"'
+    return collapsed
+
+
 def format_transcript(
     messages: list[ConversationMessage],
     *,
@@ -444,12 +434,13 @@ def format_transcript(
     """Format stored messages into a readable chronological transcript.
 
     Group user-message ``content`` is already stored prefixed as
-    ``"{sender_name}: {message}"`` (see ``routes/chat.py``), so the sender name
-    is only prepended when the content doesn't already start with it — avoiding a
-    doubled ``"Alice: Alice: ..."``. Assistant lines get ``assistant_label`` (the
-    configurable ``BOT_NAME``). Private user messages have no ``sender_name``;
-    they get ``default_user_label`` as a prefix when one is provided, otherwise
-    the bare content.
+    ``"{sender_name}: {message}"`` (see ``routes/chat.py``), so that prefix is
+    stripped and the line re-emitted under the resolved speaker label — the
+    stored name is never trusted as the label (a sender named like the bot would
+    otherwise pass as one), and the name is not doubled. Assistant lines get
+    ``assistant_label`` (the configurable ``BOT_NAME``). Private user messages
+    have no ``sender_name``; they get ``default_user_label`` as a prefix when one
+    is provided, otherwise the bare content.
 
     Args:
         messages: Messages in chronological order.
@@ -459,6 +450,8 @@ def format_transcript(
         default_user_label: Label for user lines lacking a sender_name (private).
     """
     lines = []
+    # Labels a user line must never appear to carry (see ``_file_speaker``).
+    reserved = {label.casefold() for label in (assistant_label, default_user_label) if label}
     for msg in messages:
         content = _one_line_each((msg.content or "").strip())
         prefix = ""
@@ -469,10 +462,20 @@ def format_transcript(
             lines.append(f"{prefix}{assistant_label}: {content}")
             continue
 
-        name = " ".join((msg.sender_name or "").split())
-        if name and not content.lower().startswith(f"{name.lower()}:"):
-            lines.append(f"{prefix}{name}: {content}")
-        elif not name and default_user_label:
+        raw_name = " ".join((msg.sender_name or "").split())
+        name = _file_speaker(raw_name, reserved)
+        if name:
+            # Group rows store the sender prefix inside the content. Strip it
+            # before re-emitting the line under the resolved label: otherwise a
+            # sender called "Assistant" (or whatever the bot's label is) leaves
+            # `Assistant: ...` in the transcript, which reads as a bot line —
+            # the exact impersonation ``_file_speaker`` quotes the name to stop.
+            body = content
+            marker = f"{raw_name}:"
+            if raw_name and content[: len(marker)].casefold() == marker.casefold():
+                body = content[len(marker) :].lstrip()
+            lines.append(f"{prefix}{name}: {body}")
+        elif default_user_label:
             lines.append(f"{prefix}{default_user_label}: {content}")
         else:
             lines.append(f"{prefix}{content}")

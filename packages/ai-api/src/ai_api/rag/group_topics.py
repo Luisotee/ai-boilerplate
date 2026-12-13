@@ -92,6 +92,9 @@ SUMMARY_CACHE_KEY = "group_topics:summary:{block_key}"
 SUMMARY_CACHE_TTL_SECONDS = 24 * 3600
 #: Wall-clock bound on embedding one block's topics.
 EMBED_TIMEOUT_SECONDS = 60
+#: A summary is two to four sentences; a model told otherwise can still produce
+#: far more (this text is stored, embedded and later fed back), so cap it.
+MAX_SUMMARY_CHARS = 2000
 
 _TOPIC_ID_NAMESPACE = uuid.UUID("5b0c1f9e-6f43-4c39-9d3e-3f1c2b7a8d10")
 
@@ -385,16 +388,26 @@ async def summarise_block(block: Block) -> list[Topic]:
             async for event in events:
                 if isinstance(event, AgentRunResultEvent):
                     output = event.result.output
-    topics = [
-        Topic(subject=t.subject.strip()[:200], summary=t.summary.strip())
-        for t in output or []
+    topics = _normalise_topics(output or [])
+    return topics[:MAX_TOPICS]
+
+
+def _normalise_topics(raw: Sequence[Topic]) -> list[Topic]:
+    """Apply the subject/summary caps wherever topics enter (model or cache)."""
+    return [
+        Topic(
+            subject=t.subject.strip()[:200],
+            summary=t.summary.strip()[:MAX_SUMMARY_CHARS],
+        )
+        for t in raw
         if t.subject.strip() and t.summary.strip()
     ]
-    return topics[:MAX_TOPICS]
 
 
 async def summarise_block_cached(redis: Redis, block: Block) -> list[Topic]:
     """:func:`summarise_block`, reusing a summary cached by an earlier failed try."""
+    from ..message_crypto import decrypt_text, encrypt_text
+
     key = SUMMARY_CACHE_KEY.format(block_key=block.key)
     try:
         cached = await redis.get(key)
@@ -403,12 +416,16 @@ async def summarise_block_cached(redis: Redis, block: Block) -> list[Topic]:
         cached = None
     if cached is not None:
         try:
-            return _topics_adapter.validate_json(cached)
+            # The cache holds derived conversation content, so it is encrypted
+            # like the stored rows (a no-op while no key is configured).
+            plaintext = decrypt_text(cached.decode() if isinstance(cached, bytes) else cached)
+            return _normalise_topics(_topics_adapter.validate_json(plaintext))
         except ValueError:
             logger.warning("Group topics: dropping an unreadable cached summary")
     topics = await summarise_block(block)
     try:
-        await redis.set(key, _topics_adapter.dump_json(topics), ex=SUMMARY_CACHE_TTL_SECONDS)
+        payload = _topics_adapter.dump_json(_normalise_topics(topics)).decode("utf-8")
+        await redis.set(key, encrypt_text(payload), ex=SUMMARY_CACHE_TTL_SECONDS)
     except Exception:
         logger.warning("Group topics: could not cache a summary", exc_info=True)
     return topics
@@ -502,13 +519,17 @@ def store_block(
                 return False
 
             if topics:
+                from ..message_crypto import encrypt_text
+
                 rows = [
                     {
                         "id": topic_id(block.key, i),
                         "user_id": group_id,
                         "block_key": block.key,
-                        "subject": topic.subject,
-                        "summary": topic.summary,
+                        # Summaries are a derived copy of encrypted chat content;
+                        # encrypt them so a DB dump holds no plaintext topics.
+                        "subject": encrypt_text(topic.subject),
+                        "summary": encrypt_text(topic.summary),
                         "start_at": block.messages[0].timestamp,
                         "end_at": last.timestamp,
                         "message_count": len(block.messages),
@@ -765,10 +786,12 @@ def search_group_topics(
         },
     ).fetchall()
     logger.info(f"Group topic search found {len(rows)} topics (threshold: {similarity_threshold})")
+    from ..message_crypto import decrypt_text
+
     return [
         TopicMatch(
-            subject=row.subject,
-            summary=row.summary,
+            subject=decrypt_text(row.subject) or "",
+            summary=decrypt_text(row.summary) or "",
             start_at=row.start_at,
             end_at=row.end_at,
             message_count=row.message_count,

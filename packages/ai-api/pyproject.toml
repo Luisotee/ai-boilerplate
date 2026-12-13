@@ -31,7 +31,6 @@ dependencies = [
     "python-dotenv>=1.2.2",
     "redis[hiredis]>=5.0.0",
     "sentry-sdk<4",
-    "simpleeval>=1.0.3",
     "slowapi>=0.1.9",
     "sqlalchemy>=2.0.48,<2.1",
     "tiktoken>=0.8.0",
@@ -45,6 +44,7 @@ dependencies = [
 docling = [
     "docling>=2.64.0",
     "docling-core[chunking-openai]>=2.54.1",
+    "pillow>=13.0.0",
 ]
 
 [build-system]

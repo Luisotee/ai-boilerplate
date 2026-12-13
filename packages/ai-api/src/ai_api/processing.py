@@ -10,6 +10,7 @@ import asyncio
 import importlib.util
 import os
 import re
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,14 +50,34 @@ class ScannedPDFError(Exception):
 # Regex for markdown headings (ATX style): `# Heading`, `## Subheading`, etc.
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$", re.MULTILINE)
 
-# Regex for fenced code blocks (```lang ... ``` or ~~~ ... ~~~). Non-greedy, DOTALL
-# so a single block on one page doesn't swallow the whole page.
-_CODE_FENCE_RE = re.compile(r"^[ \t]{0,3}(```|~~~).*?\n.*?^[ \t]{0,3}\1", re.MULTILINE | re.DOTALL)
+# A fenced code block opens with up to three spaces then ``` or ~~~.
+_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(```|~~~)")
+
+#: Cap on the text one page contributes to heading/fence scanning. A parser can
+#: return a very large page from attacker bytes, and the scan is linear but the
+#: work still grows with it.
+_MAX_PAGE_SCAN_CHARS = 400_000
 
 
 def _strip_code_fences(md: str) -> str:
-    """Remove fenced code blocks so `# comments` inside code aren't treated as headings."""
-    return _CODE_FENCE_RE.sub("", md)
+    """Remove fenced code blocks so `# comments` inside code aren't treated as headings.
+
+    A single linear pass over lines: the previous non-greedy DOTALL regex
+    rescanned toward the end of the page for every unmatched opener, so a page
+    full of lone ``` lines was quadratic.
+    """
+    out: list[str] = []
+    open_fence: str | None = None
+    for line in md.splitlines(keepends=True):
+        if open_fence is None:
+            match = _FENCE_OPEN_RE.match(line)
+            if match:
+                open_fence = match.group(1)
+                continue
+            out.append(line)
+        elif line.lstrip(" \t").startswith(open_fence):
+            open_fence = None
+    return "".join(out)
 
 
 # Errors the auto-mode dispatcher will recover from by falling back to Docling.
@@ -189,6 +210,28 @@ async def _parse_pdf_with_llamaparse(file_path: str) -> list[PageContent]:
     return pages
 
 
+# Docling conversion runs in native code that can't be cancelled from Python.
+# One dedicated thread: concurrent documents wait here, in the event loop, for
+# the one conversion to finish instead of queueing inside the executor, where
+# their parse deadline would include the wait. After a timeout the abandoned
+# future is remembered: further conversions are refused (retriably) until it
+# exits.
+_docling_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="docling")
+_docling_abandoned: Future | None = None
+_docling_lock: asyncio.Lock | None = None
+_docling_lock_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _docling_lock_for_loop() -> asyncio.Lock:
+    """The running loop's Docling guard (one per loop: tests use several)."""
+    global _docling_lock, _docling_lock_loop
+    loop = asyncio.get_running_loop()
+    if _docling_lock is None or _docling_lock_loop is not loop:
+        _docling_lock = asyncio.Lock()
+        _docling_lock_loop = loop
+    return _docling_lock
+
+
 async def _parse_pdf_with_docling(file_path: str) -> list[PageContent]:
     """Parse a PDF with the local Docling pipeline and flatten to per-page markdown."""
     if not _docling_available():
@@ -223,10 +266,36 @@ async def _parse_pdf_with_docling(file_path: str) -> list[PageContent]:
             pages.append((page_no, doc.export_to_markdown(page_no=page_no)))
         return pages
 
-    return await asyncio.wait_for(
-        asyncio.to_thread(_convert),
-        timeout=settings.kb_parse_timeout_seconds,
-    )
+    # Docling runs on one worker thread; the guard makes concurrent documents
+    # wait their turn here rather than inside the executor, so the parse timeout
+    # bounds the conversion and not the time queued behind another document.
+    # Only a conversion that timed out blocks the next one (retriably, with a
+    # TimeoutError the consumer retries instead of dead-lettering): its thread
+    # still holds the worker. The guard makes the executor idle on submit, so a
+    # future is remembered as abandoned only if it was actually running.
+    global _docling_abandoned
+    async with _docling_lock_for_loop():
+        if _docling_abandoned is not None:
+            if not _docling_abandoned.done():
+                raise TimeoutError(
+                    "Docling is still finishing a timed-out conversion; retry this document later"
+                )
+            _docling_abandoned = None
+        future = _docling_executor.submit(_convert)
+        try:
+            return await asyncio.wait_for(
+                asyncio.wrap_future(future),
+                timeout=settings.kb_parse_timeout_seconds,
+            )
+        except TimeoutError:
+            # The thread keeps running; remember it so the next conversion is
+            # refused until it returns instead of starting on top of it.
+            _docling_abandoned = future
+            logger.error(
+                f"Docling conversion timed out after {settings.kb_parse_timeout_seconds}s; "
+                "its thread is still running and further conversions are held"
+            )
+            raise
 
 
 def _standin_reason_for(error: BaseException) -> str | None:
@@ -432,6 +501,8 @@ def _chunk_pages_tiktoken(
     for page_no, md in pages:
         if not md or not md.strip():
             continue
+        if len(md) > _MAX_PAGE_SCAN_CHARS:
+            md = md[:_MAX_PAGE_SCAN_CHARS]
 
         page_heading_matches = list(_HEADING_RE.finditer(_strip_code_fences(md)))
         page_headings = [m.group(2).strip() for m in page_heading_matches]

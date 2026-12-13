@@ -5,7 +5,6 @@ Handles commands like /settings, /tts on, /stt lang es, etc.
 Commands are intercepted before reaching the AI agent.
 """
 
-import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,9 +43,28 @@ def strip_leading_mentions(message: str) -> str:
     """Strip @mentions from the beginning of message for command parsing.
 
     Handles group chat messages where users mention the bot before commands,
-    e.g., "@BotName /settings" -> "/settings"
+    e.g., "@BotName /settings" -> "/settings". One linear pass over the string:
+    the regex it replaces (`^(@\\S+\\s*)+`) backtracks exponentially on
+    adversarial input, and group text comes straight from users.
     """
-    return re.sub(r"^(@\S+\s*)+", "", message).strip()
+    index = 0
+    length = len(message)
+    while index < length and message[index] == "@":
+        # A mention runs to the next whitespace (a `@` inside it stays part of
+        # the same token, as `\S+` did).
+        end = index + 1
+        while end < length and not message[end].isspace():
+            end += 1
+        if end == index + 1:
+            break  # a bare '@' is not a mention
+        following = end
+        while following < length and message[following].isspace():
+            following += 1
+        if following < length and message[following] == "@":
+            index = following
+            continue
+        return message[following:].strip()
+    return message[index:].strip()
 
 
 def strip_command_suffix(message: str) -> str:
@@ -399,13 +417,15 @@ def _handle_broadcast_command(
 
 def _set_one_send(db: Session, user_id: str, number: int, subscribed: bool, subject: str) -> str:
     """``/broadcast off|on <number>``: one scheduled send for this chat."""
-    from .scheduled_sends.opt_out import find_send, set_send_opt_out
+    from .scheduled_sends.opt_out import can_reach, find_send, set_send_opt_out
 
     user = db.get(User, user_id)
     if user is None:
         return t("broadcast.failed")
     send = find_send(db, number)
-    if send is None:
+    # Same audience scoping as the bare listing: a send that cannot reach this
+    # chat answers exactly like an unknown number, so probing reveals nothing.
+    if send is None or not can_reach(send, user):
         return t("broadcast.no_send", number=number)
     if send.status == "finished":
         return t("broadcast.send_ended", number=send.number, name=send.name)
@@ -620,7 +640,10 @@ async def parse_and_execute(
     cleaned_message = _resolve_alias(cleaned_message)
     command = cleaned_message.split()[0].lower()
 
-    logger.info(f"Processing command '{command}' for user {user_id}")
+    # This token is attacker-controlled and lands in a log line: strip control
+    # bytes (ESC and friends), which would forge terminal-rendered records.
+    safe_command = "".join(ch for ch in command if ch.isprintable())[:32]
+    logger.info(f"Processing command '{safe_command}' for user {user_id}")
 
     matched = _match_command(cleaned_message)
     if matched is None:

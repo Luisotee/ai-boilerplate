@@ -73,14 +73,34 @@ def build_prompt(*, content: str, chat_type: str, region: str | None = None) -> 
     )
 
 
-def problems(text: str) -> list[str]:
-    from ..plugins import scheduled_send_text_checks
+def problems(text: str, *, deps=None) -> list[str]:
+    from ..plugins import TextCheck, run_generated_text_checks, scheduled_send_text_checks
+    from .guardrails import find_disallowed_content
 
     if len(text) > MAX_TEXT_CHARS:
-        return [f"too long ({len(text)} characters, at most {MAX_TEXT_CHARS})"]
-    found: list[str] = []
+        found = [f"too long ({len(text)} characters, at most {MAX_TEXT_CHARS})"]
+    else:
+        found = []
+    # Core check, always on: a link, e-mail or phone/document number copied from
+    # fetched web content is rejected and rewritten, like an over-long text.
+    # Plugin checks are additional, never a replacement for this one.
+    found.extend(find_disallowed_content(text))
     for check in scheduled_send_text_checks():
         found.extend(check(text))
+    # Same contract as a reply's checks, plus this run's real tool returns, so a
+    # plugin can reject a figure, date or fact that no tool produced. A problem
+    # drives the rewrite loop below; there is no reply post-processor on this
+    # path to fix the text after the fact.
+    found.extend(
+        run_generated_text_checks(
+            TextCheck(
+                text=text,
+                surface="scheduled_send",
+                tool_returns=list(deps.tool_returns) if deps is not None else [],
+                deps=deps,
+            )
+        )
+    )
     return found
 
 
@@ -140,7 +160,7 @@ async def generate_text(
                 if is_no_send(text):
                     result.error = "no_send"
                     return
-                found = problems(text)
+                found = problems(text, deps=deps)
                 if not found:
                     result.text = text
                     return

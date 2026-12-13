@@ -45,18 +45,30 @@ def claim_key(job_id: str) -> str:
     return f"job:claim:{job_id}"
 
 
+async def claim_delivery_once(redis: Redis, job_id: str, by: str) -> tuple[str, bool]:
+    """Claim the delivery of a job's reply for ``by`` ("poll" or "push").
+
+    Returns ``(winner, fresh)``: ``winner`` is ``by`` if this call holds the
+    claim (now or from an earlier call), otherwise whoever does; ``fresh`` is
+    True only when this call created the claim, so a caller fires its
+    delivered-once hooks exactly once.
+    """
+    if await redis.set(claim_key(job_id), by, nx=True, ex=settings.arq_keep_result):
+        return by, True
+    winner = await redis.get(claim_key(job_id))
+    if isinstance(winner, bytes):
+        winner = winner.decode()
+    return (winner or by), False
+
+
 async def claim_delivery(redis: Redis, job_id: str, by: str) -> str:
     """Claim the delivery of a job's reply for ``by`` ("poll" or "push").
 
     Returns the winner: ``by`` if this call claimed it (or already held it),
     otherwise whoever did.
     """
-    if await redis.set(claim_key(job_id), by, nx=True, ex=settings.arq_keep_result):
-        return by
-    winner = await redis.get(claim_key(job_id))
-    if isinstance(winner, bytes):
-        winner = winner.decode()
-    return winner or by
+    winner, _fresh = await claim_delivery_once(redis, job_id, by)
+    return winner
 
 
 def job_age_seconds(enqueued_at_ms: int | None, now: float | None = None) -> float | None:
@@ -96,13 +108,6 @@ def media_fallback_text(item: dict) -> str:
     """The link sent instead of an image that could not be sent (as the clients do)."""
     caption, url = item.get("caption") or "", item.get("url") or ""
     return f"{caption}: {url}" if caption else url
-
-
-async def job_media_items(redis: Redis, job_id: str) -> list[dict]:
-    """The images listed in a finished job's metadata (empty when none)."""
-    metadata = await get_job_metadata(redis, job_id) or {}
-    media = metadata.get("media")
-    return media if isinstance(media, list) else []
 
 
 async def _push_media(
@@ -151,7 +156,9 @@ async def deliver_if_late(
     if whatsapp_client is None or not is_late(enqueued_at_ms):
         return False
     try:
-        media = await job_media_items(redis, job_id)
+        metadata = await get_job_metadata(redis, job_id) or {}
+        media = metadata.get("media")
+        media = media if isinstance(media, list) else []
         body = strip_burst_delimiters(text) if text else ""
         if not body and not media:
             return False
@@ -164,6 +171,18 @@ async def deliver_if_late(
         logger.info(
             f"[Job {job_id}] Reply pushed after the polling window "
             f"({job_age_seconds(enqueued_at_ms):.0f}s after enqueue)"
+        )
+        # Tell plugins the reply went out (a bot binds its pending preview to it).
+        from ..plugins import DeliveredReply, run_reply_delivered_hooks
+
+        await run_reply_delivered_hooks(
+            DeliveredReply(
+                job_id=job_id,
+                whatsapp_jid=whatsapp_jid,
+                text=body,
+                via="push",
+                metadata=metadata,
+            )
         )
         return True
     except Exception:

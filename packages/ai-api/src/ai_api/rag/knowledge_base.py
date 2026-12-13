@@ -34,6 +34,22 @@ _SCOPE_SQL = """
     AND (d.expires_at IS NULL OR d.expires_at > NOW())
 """
 
+# The query is model-generated (from chat input), so bound it before it reaches
+# SQL: the keyword arm's per-row matched-word count grows with the number of
+# distinct words, and the embedding call costs with length.
+MAX_QUERY_CHARS = 500
+MAX_QUERY_WORDS = 64
+
+
+def bound_query_text(query_text: str | None) -> str | None:
+    """Cap a search query to MAX_QUERY_CHARS chars and MAX_QUERY_WORDS words."""
+    if not query_text:
+        return query_text
+    words = query_text.split()
+    if len(words) > MAX_QUERY_WORDS:
+        words = words[:MAX_QUERY_WORDS]
+    return " ".join(words)[:MAX_QUERY_CHARS]
+
 
 def rrf_fuse(
     vector_ids: list[str],
@@ -242,6 +258,7 @@ async def search_knowledge_base(
         logger.error("query_embedding is required for knowledge base search")
         return []
 
+    query_text = bound_query_text(query_text)
     query_size = f"{len(query_text)} chars" if query_text else "embedding"
     logger.info(f"Knowledge base search: {query_size} (limit: {limit})")
 

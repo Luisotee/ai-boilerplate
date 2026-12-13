@@ -1,6 +1,11 @@
 import type { WASocket, WAMessage } from '@whiskeysockets/baileys';
 import { logger } from '../logger.js';
-import { MAX_FILE_SIZES } from '../utils/file-validation.js';
+import {
+  ALLOWED_MIMETYPES,
+  MAX_FILE_SIZES,
+  normalizeMimeType,
+  sniffImageMime,
+} from '../utils/file-validation.js';
 import {
   announcedFileLength,
   downloadMediaCapped,
@@ -35,7 +40,18 @@ export async function extractImageData(sock: WASocket, msg: WAMessage): Promise<
       throw new Error('Failed to download image');
     }
 
-    const mimetype = imageMessage.mimetype || 'image/jpeg';
+    // The sender declares the type; the vision provider gets it, so only a real
+    // JPEG/PNG/WebP may pass (declared allowlist AND magic bytes).
+    const declared = imageMessage.mimetype || 'image/jpeg';
+    if (!ALLOWED_MIMETYPES.image.includes(normalizeMimeType(declared))) {
+      logger.warn({ mimetype: declared }, 'Image declared a type outside the allowlist');
+      return null;
+    }
+    const mimetype = sniffImageMime(buffer);
+    if (!mimetype) {
+      logger.warn({ declared }, 'Image bytes are not a JPEG, PNG or WebP');
+      return null;
+    }
     const caption = imageMessage.caption || null;
 
     logger.info({ size: buffer.length, mimetype, hasCaption: !!caption }, 'Image downloaded');

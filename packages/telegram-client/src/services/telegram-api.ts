@@ -10,7 +10,6 @@ import type { ReactionTypeEmoji } from 'grammy/types';
 import { bot } from '../bot.js';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
-import { fetchWithTimeout } from '../utils/fetch.js';
 import { waMarkupToHtml } from '../utils/wa-markup-to-html.js';
 import { splitByLength } from '../utils/message-split.js';
 import { buildVCard } from '../utils/vcard-builder.js';
@@ -167,6 +166,8 @@ export async function sendChatAction(
 
 /** Telegram's photo caption limit, counted after entity parsing. */
 const MAX_CAPTION_CHARS = 1024;
+// Cloud Bot API cap; also bounds a slow-trickling body from a self-hosted server.
+const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
 
 /**
  * Send a photo. `caption` is WhatsApp markup (like reply text) and goes out
@@ -245,12 +246,36 @@ export async function downloadFile(fileId: string): Promise<{ buffer: Buffer; fi
     throw new Error(`getFile returned no file_path for ${fileId}`);
   }
   const url = `https://api.telegram.org/file/bot${config.telegram.botToken}/${filePath}`;
-  const response = await fetchWithTimeout(url, { method: 'GET' }, config.timeouts.default);
-  if (!response.ok) {
-    throw new Error(`Telegram file download failed: ${response.status} ${response.statusText}`);
+  // The deadline and the 20 MB cap cover the BODY read, not just the headers: a
+  // stalled or oversized body would otherwise hold this chat's handler forever.
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), config.timeouts.default);
+  try {
+    const response = await fetch(url, { method: 'GET', signal: controller.signal });
+    if (!response.ok) {
+      throw new Error(`Telegram file download failed: ${response.status} ${response.statusText}`);
+    }
+    const reader = response.body?.getReader();
+    if (!reader) {
+      const arrayBuffer = await response.arrayBuffer();
+      return { buffer: Buffer.from(arrayBuffer), filePath };
+    }
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_DOWNLOAD_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Telegram file download exceeds ${MAX_DOWNLOAD_BYTES} bytes`);
+      }
+      chunks.push(value);
+    }
+    return { buffer: Buffer.concat(chunks), filePath };
+  } finally {
+    clearTimeout(timeoutId);
   }
-  const arrayBuffer = await response.arrayBuffer();
-  return { buffer: Buffer.from(arrayBuffer), filePath };
 }
 
 /**

@@ -48,9 +48,13 @@ MAX_CAPTION_CHARS = 1024
 _IMAGE_DIRECTIVE_RE = re.compile(r"!\[([^\]\n]*)\]\(\s*(https://[^\s()<>]+)\s*\)", re.IGNORECASE)
 
 # A directive wrapped in a link, `[![badge](img)](https://site)`: the outer
-# link's target is group 1.
-_LINK_WRAPPER_RE = re.compile(r"\[\s*$")
+# link's target is group 1. The opening `[` is found with a bounded backwards
+# scan (see ``_link_wrapper_before``), never by searching the whole prefix.
 _LINK_TAIL_RE = re.compile(r"\s*\]\(\s*(https?://[^\s()<>]+)\s*\)", re.IGNORECASE)
+
+#: How far back the link-wrapper `[` may sit from a directive. A real wrapper
+#: has only whitespace between them; a longer gap is not treated as one.
+_LINK_WRAPPER_WINDOW = 1024
 
 # A line prefix that is only a list marker: `-`, `*`, `+`, `1.` or `1)`.
 _LIST_MARKER_RE = re.compile(r"\s*(?:[-*+]|\d+[.)])?\s*")
@@ -165,6 +169,19 @@ def _mask_code(text: str) -> str:
     return _INLINE_CODE_RE.sub(blank, text)
 
 
+def _link_wrapper_before(masked: str, start: int) -> int | None:
+    """Index of the ``[`` opening a link wrapper whose content starts at ``start``.
+
+    Only whitespace may sit between them. Bounded to ``_LINK_WRAPPER_WINDOW``
+    characters: searching the whole prefix for every directive is quadratic on
+    crafted model output, which runs in the shared stream worker.
+    """
+    pos = masked.rfind("[", max(0, start - _LINK_WRAPPER_WINDOW), start)
+    if pos == -1 or masked[pos + 1 : start].strip():
+        return None
+    return pos
+
+
 def extract_image_directives(text: str) -> list[ImageDirective]:
     """Every `![caption](https://…)` outside code, in order (duplicates kept)."""
     if not text or "![" not in text:
@@ -172,12 +189,16 @@ def extract_image_directives(text: str) -> list[ImageDirective]:
     masked = _mask_code(text)
     directives = []
     for m in _IMAGE_DIRECTIVE_RE.finditer(masked):
+        # Beyond the candidate cap nothing is fetched, so nothing is rewritten:
+        # stopping keeps the scan bounded on a reply dense in directives.
+        if len(directives) >= MAX_CANDIDATES:
+            break
         start, end, replacement = m.start(), m.end(), ""
-        head = _LINK_WRAPPER_RE.search(masked, 0, start)
+        head = _link_wrapper_before(masked, start)
         tail = _LINK_TAIL_RE.match(masked, end)
-        if head and tail and head.end() == start:
+        if head is not None and tail is not None:
             # Linked image: drop the wrapper, keep its target as a bare link.
-            start, end, replacement = head.start(), tail.end(), tail.group(1)
+            start, end, replacement = head, tail.end(), tail.group(1)
         directives.append(
             ImageDirective(
                 image=ReplyImage(url=m.group(2), caption=_clean_caption(m.group(1))),

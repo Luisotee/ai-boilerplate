@@ -29,6 +29,8 @@ from starlette.responses import JSONResponse
 
 from .agent.core import warn_on_removed_tools
 from .agent.prompt import load_resolved_prompt
+from .auth_budget import failed_auth_blocked, record_failed_auth
+from .body_limit import BodyLimitMiddleware
 from .config import settings
 from .database import SessionLocal, custom_legacy_prompt_rows, init_db
 from .deps import limiter
@@ -275,9 +277,20 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
                 api_key = api_key or authorization[7:].strip()
         # Compare bytes: compare_digest raises TypeError on a non-ASCII str, which
         # would turn a junk header into a 500 instead of a 401.
-        if not api_key or not hmac.compare_digest(
+        client_ip = request.client.host if request.client else "unknown"
+        # A valid key is never throttled: the budget exists to bound *guessing*,
+        # and a shared egress IP must not lock out the legitimate caller that
+        # shares it (the dashboard or another service) for the rest of the minute.
+        key_ok = bool(api_key) and hmac.compare_digest(
             api_key.encode("utf-8"), settings.ai_api_key.encode("utf-8")
-        ):
+        )
+        if not key_ok:
+            if failed_auth_blocked(client_ip):
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many failed authentication attempts"},
+                )
+            record_failed_auth(client_ip)
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Invalid or missing API key"},
@@ -313,6 +326,15 @@ app.add_middleware(SlowAPIMiddleware)
 for _mw_cls, _mw_opts in active().middlewares():
     app.add_middleware(_mw_cls, **_mw_opts)
 app.add_exception_handler(OpenAIError, lambda req, exc: openai_error_response(exc))
+
+# Added last so it runs first (Starlette LIFO): the body must be rejected before
+# auth, rate limiting or any parser reads it.
+app.add_middleware(
+    BodyLimitMiddleware,
+    default_bytes=settings.request_body_limit_mb * 1024 * 1024,
+    # Bulk knowledge-base uploads are legitimately much larger than a chat.
+    overrides=(("/knowledge-base", settings.kb_max_batch_size_mb * 1024 * 1024),),
+)
 
 # --- Register Routers ---
 

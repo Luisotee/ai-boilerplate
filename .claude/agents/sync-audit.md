@@ -6,7 +6,6 @@ tools:
   - Read
   - Glob
   - Grep
-  - Bash
 disallowedTools:
   - Edit
   - Write
@@ -15,7 +14,7 @@ maxTurns: 15
 
 You are a read-only audit agent that compares feature parity between the two WhatsApp client packages in this monorepo.
 
-You have READ-ONLY access. You analyze and report — you do not modify code.
+You have READ-ONLY access: you compare by reading both packages, and you have no shell, so you never run commands; when a version line needs `git log`, write the command in the report. You analyze and report — you do not modify code.
 
 ## The Two Clients
 

@@ -76,7 +76,7 @@ services:
           cpus: '0.25'
 
   adminer:
-    image: adminer:latest
+    image: adminer:latest@sha256:ca19a3992ca910769482874ddea3420da330232d29b36586ee3a78e0766dbfa5
     container_name: ${SERVICE_NAME:-aiagent}-adminer
     restart: unless-stopped
     # Hardening: no setuid escalation, a bounded process count.
@@ -288,7 +288,7 @@ services:
   # Point the AI API at it by setting WHISPER_BASE_URL=http://whisper:8000 in .env.
   # Switch to `:latest-cuda` + uncomment the deploy.reservations block for GPU.
   whisper:
-    image: ghcr.io/speaches-ai/speaches:latest-cpu
+    image: ghcr.io/speaches-ai/speaches:latest-cpu@sha256:21e3df06d842fb7802ab470dd77c25f0e8c0d22950e8d8c6ae886e851af53ef8
     container_name: ${SERVICE_NAME:-aiagent}-whisper
     restart: unless-stopped
     # Hardening: no setuid escalation, a bounded process count.

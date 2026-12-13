@@ -607,6 +607,14 @@ def coerce_value(spec: SettingSpec, value: Any) -> Any:
     return value
 
 
+class RuntimeConfigUnavailable(RuntimeError):
+    """A live setting could not be read and no earlier value is known.
+
+    Raised by :meth:`_RuntimeConfig.get_strict` only. Callers must fail closed
+    (deny, or answer 503) instead of treating the setting as its env default.
+    """
+
+
 class _RuntimeConfig:
     """Thread-safe, TTL-cached view of the runtime-settings overlay."""
 
@@ -614,6 +622,11 @@ class _RuntimeConfig:
         self._lock = threading.Lock()
         self._overrides: dict[str, Any] = {}
         self._loaded_at: float = 0.0
+        # False until the first successful read, so `get_strict` can tell "we
+        # have never seen the table" from "_overrides is empty because the
+        # overrides were cleared".
+        self._ever_loaded = False
+        self._refresh_failed = False
 
     def _refresh_locked(self) -> None:
         # Lazy import keeps this module free of a hard dependency on the ORM at
@@ -637,6 +650,8 @@ class _RuntimeConfig:
             db.close()
         self._overrides = overrides
         self._loaded_at = time.monotonic()
+        self._ever_loaded = True
+        self._refresh_failed = False
 
     def _ensure_fresh(self) -> None:
         if time.monotonic() - self._loaded_at < _CACHE_TTL_SECONDS:
@@ -653,6 +668,9 @@ class _RuntimeConfig:
                 # so the next ~_CACHE_TTL_SECONDS of reads serve env defaults
                 # silently — intentional, to avoid stampeding the DB when it's
                 # down. The TTL retry restores overrides once the DB recovers.
+                # `get_strict` still sees the failure and refuses to serve a
+                # permissive default for settings whose env value opens a gate.
+                self._refresh_failed = True
                 logger.error(
                     "Failed to refresh runtime settings; using last known values",
                     exc_info=True,
@@ -667,6 +685,26 @@ class _RuntimeConfig:
         self._ensure_fresh()
         # Snapshot the dict once: _refresh_locked rebinds self._overrides
         # atomically, so a concurrent refresh must not be observed mid-read.
+        overrides = self._overrides
+        return overrides[key] if key in overrides else source_value(key)
+
+    def get_strict(self, key: str) -> Any:
+        """Like :meth:`get`, but raise when the first read failed.
+
+        For a setting whose env default is the *permissive* one, serving that
+        default after a failed read silently opens a gate the database override
+        had closed: the whitelist is empty by default and only the DB override
+        restricts access, so an empty answer is indistinguishable from "the
+        operator disabled the whitelist". Callers then fail closed instead. Once
+        any read has succeeded the last good snapshot is served, which is the
+        restrictive direction for a non-empty whitelist.
+        """
+        spec = REGISTRY_BY_KEY.get(key)
+        if spec is None or not spec.hot:
+            return source_value(key)
+        self._ensure_fresh()
+        if self._refresh_failed and not self._ever_loaded:
+            raise RuntimeConfigUnavailable(key)
         overrides = self._overrides
         return overrides[key] if key in overrides else source_value(key)
 

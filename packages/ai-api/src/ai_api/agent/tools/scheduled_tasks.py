@@ -43,6 +43,8 @@ from ...services.scheduled_tasks import (
     update_task,
 )
 from ...services.shared_groups import (
+    LiveMembershipError,
+    filter_live_members,
     match_shared_group,
     platform_of,
     requester_group_status,
@@ -127,6 +129,16 @@ async def _target_group(deps: AgentDeps, user: User, group_name: str) -> SharedG
     if platform == "cloud" or not delivers_through_chat_client(deps.client_id, deps.whatsapp_jid):
         raise _Refusal("I can only schedule into a group from WhatsApp or Telegram.")
     groups = await resolve_shared_groups(deps, user)
+    # The Telegram list is derived from old message authorship and never expires,
+    # so confirm every group live BEFORE matching or listing its name — the
+    # refusal below must not disclose groups the requester has since left.
+    try:
+        groups = await filter_live_members(deps, user, groups)
+    except LiveMembershipError:
+        raise _Refusal(
+            "I couldn't confirm which groups we still share right now, so I can't "
+            "schedule there. Please try again in a moment."
+        ) from None
     if not groups:
         raise _Refusal(
             "I couldn't find any group that you and I are both in, so I can't schedule there."

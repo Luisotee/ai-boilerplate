@@ -32,7 +32,7 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -65,6 +65,10 @@ JOB_TIMEOUT_SECONDS = 120.0
 #: SSE comment sent while the worker runs, so proxies don't drop an idle stream.
 PING_INTERVAL_SECONDS = 15.0
 MAX_MESSAGE_CHARS = 32_000
+#: Ceilings on the parts of a request that are parsed before the last message is
+#: chosen: an unbounded list would be materialized in full by Pydantic first.
+MAX_MESSAGES = 200
+MAX_CONTENT_PARTS = 64
 #: Open WebUI's background chores (title, tags, follow-ups, autocomplete, …)
 #: all start with this header; see its *_PROMPT_TEMPLATE defaults.
 _CHORE_PREFIX = "### Task:"
@@ -102,7 +106,14 @@ def _auth_limiter() -> RateLimiter | None:
 
 
 def _auth_throttled(ip: str, *, hit: bool) -> bool:
-    """Test (or record) a failed key check for ``ip``. Fails open on storage errors."""
+    """Test (or record) a failed key check for ``ip``.
+
+    A storage failure reports "not throttled". The limiter lives in Redis, so
+    failing closed there could not tell a forged key from a valid one and would
+    answer 429 to every ``/v1`` request (models list included) while Redis is
+    down. Failing open costs one DB lookup per forged key for that window; the
+    router's own per-key route limits still apply to what gets through.
+    """
     backend = _auth_limiter()
     if backend is None:
         return False
@@ -112,7 +123,7 @@ def _auth_throttled(ip: str, *, hit: bool) -> bool:
             return False
         return not backend.test(AUTH_FAILURE_LIMIT, "v1-auth-fail", ip)
     except Exception:
-        logger.warning("/v1 auth throttle unavailable", exc_info=True)
+        logger.error("/v1 auth throttle unavailable; not throttling", exc_info=True)
         return False
 
 
@@ -149,8 +160,12 @@ router = APIRouter(
 class ChatMessage(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    role: str
-    content: str | list[dict[str, Any]] | None = None
+    role: str = Field(..., max_length=32)
+    content: (
+        Annotated[str, Field(max_length=MAX_MESSAGE_CHARS)]
+        | Annotated[list[dict[str, Any]], Field(max_length=MAX_CONTENT_PARTS)]
+        | None
+    ) = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -161,7 +176,7 @@ class ChatCompletionRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     model: str | None = None
-    messages: list[ChatMessage] = Field(..., min_length=1)
+    messages: list[ChatMessage] = Field(..., min_length=1, max_length=MAX_MESSAGES)
     stream: bool = False
     stream_options: dict[str, Any] | None = None
 

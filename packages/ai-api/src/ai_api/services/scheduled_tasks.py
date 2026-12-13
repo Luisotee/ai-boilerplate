@@ -13,6 +13,7 @@ from typing import get_args
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import String, cast, func, or_
+from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session
 
 from ..broadcast_pacing import parse_timezone
@@ -224,6 +225,13 @@ def create_task(
     schedule, next_run_at = _compile_schedule(kind, schedule_text, tz, now)
 
     max_tasks = runtime_config.get("scheduled_tasks_max_per_chat")
+    # Serialise creates for this chat: a plain count-then-insert lets two
+    # concurrent requests both pass the cap. Transaction-scoped, so the lock
+    # is released by the commit below (or by a rollback) and never leaks.
+    db.execute(
+        sql_text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"scheduled_tasks:{user_id}"},
+    )
     if active_count(db, user_id) >= max_tasks:
         raise TaskError(
             f"This chat already has {max_tasks} active scheduled tasks, the most allowed. "

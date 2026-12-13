@@ -143,4 +143,4 @@ jobs:
         working-directory: packages/ai-api
         run: |
           uv export --frozen --no-emit-project --format requirements-txt -o "${RUNNER_TEMP}/ai-api-requirements.txt"
-          uvx pip-audit -r "${RUNNER_TEMP}/ai-api-requirements.txt"
+          uvx pip-audit==2.10.1 -r "${RUNNER_TEMP}/ai-api-requirements.txt"

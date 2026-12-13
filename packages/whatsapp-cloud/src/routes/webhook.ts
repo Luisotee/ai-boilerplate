@@ -23,6 +23,17 @@ import { base64DecodedSize, chatPdfTooLargeText, isChatPdfTooLarge } from '../ut
 import { isWhitelisted } from '../utils/whitelist.js';
 import { getLiveWhitelist } from '../services/live-whitelist.js';
 import { phoneToJid } from '../utils/jid.js';
+import { allowUnauthenticatedRequest } from '../utils/unauth-budget.js';
+import {
+  releaseSenderSlot,
+  releaseWebhookBatchSlot,
+  reserveSenderSlot,
+  reserveWebhookBatchSlot,
+} from '../utils/webhook-limits.js';
+import { isFirstDelivery } from '../utils/seen-messages.js';
+
+// One whitelisted sender's messages per minute; a human chat stays far below it.
+const MAX_MESSAGES_PER_SENDER_PER_MINUTE = 30;
 
 export async function registerWebhookRoutes(app: FastifyInstance) {
   // ==================== GET /webhook — Meta verification ====================
@@ -137,10 +148,44 @@ export async function registerWebhookRoutes(app: FastifyInstance) {
       }
       const body = parseResult.data as WebhookBody;
 
-      // Fire and forget: process messages in the background
-      processWebhookMessages(body).catch((error) => {
-        logger.error({ error }, 'Error processing webhook messages');
-      });
+      // Status updates and receipts carry no messages, so nothing heavy runs for
+      // them: they take no slot and can never be refused with a 503.
+      const extracted = extractMessages(body);
+      if (extracted.length === 0) {
+        processWebhookMessages(body).catch((error) => {
+          logger.error({ error }, 'Error processing webhook (status update)');
+        });
+        return reply.code(200).send('EVENT_RECEIVED');
+      }
+
+      // A batch holds its slots through downloads, transcription and the AI poll,
+      // so it is bounded globally (one slot per batch) and per sender. Reserve
+      // before acknowledging: with no slot free, a non-2xx makes Meta retry this
+      // batch (a 200 followed by a dropped payload would lose it). A sender at
+      // its cap only refuses the batch when no sender in it has room, so a
+      // multi-sender payload can never become impossible to accept.
+      const senders = [...new Set(extracted.map((item) => getSenderPhone(item.message)))];
+      if (!reserveWebhookBatchSlot()) {
+        return reply.code(503).send({ error: 'Busy' });
+      }
+      const reserved: string[] = [];
+      for (const sender of senders) {
+        if (reserveSenderSlot(sender)) reserved.push(sender);
+      }
+      if (reserved.length === 0) {
+        releaseWebhookBatchSlot();
+        return reply.code(503).send({ error: 'Busy' });
+      }
+      // Fire and forget, inside the reserved slots: many signed webhooks can
+      // arrive at once and each one holds downloads and an AI poll open.
+      processWebhookMessages(body)
+        .catch((error) => {
+          logger.error({ error }, 'Error processing webhook messages');
+        })
+        .finally(() => {
+          releaseWebhookBatchSlot();
+          for (const sender of reserved) releaseSenderSlot(sender);
+        });
 
       return reply.code(200).send('EVENT_RECEIVED');
     }
@@ -206,11 +251,27 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
     return;
   }
 
-  for (const { message, contact } of extracted) {
+  for (const { message, contact, metadata } of extracted) {
     const senderPhone = getSenderPhone(message);
     const senderName = getSenderName(contact);
     const messageId = message.id;
     messagesReceived.inc({ type: message.type, conversation_type: 'private' });
+
+    // The app secret is shared by every number on the Meta app; only this bot's
+    // own number is ours to answer (otherwise histories and memories mix).
+    if (config.meta.phoneNumberId && metadata.phone_number_id !== config.meta.phoneNumberId) {
+      logger.warn(
+        { messageId, phoneNumberId: metadata.phone_number_id },
+        'Webhook message addressed to another phone number; dropping'
+      );
+      continue;
+    }
+
+    // Drop redeliveries before any download or paid transcription.
+    if (!isFirstDelivery(messageId)) {
+      logger.debug({ messageId }, 'Duplicate webhook message; skipping');
+      continue;
+    }
 
     // Parse a location up front so the typing indicator only fires for a pin
     // that will actually be forwarded (an invalid one is silently skipped).
@@ -219,6 +280,15 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
     // Whitelist check: skip non-whitelisted phones
     if (!(await passesWhitelist(senderPhone))) {
       logger.info({ senderPhone }, 'Skipping non-whitelisted phone');
+      continue;
+    }
+
+    // A whitelisted sender still cannot push unlimited messages per minute; each
+    // one pins a download/transcription/AI poll. Excess messages are dropped.
+    if (
+      !allowUnauthenticatedRequest('cloud-sender', senderPhone, MAX_MESSAGES_PER_SENDER_PER_MINUTE)
+    ) {
+      logger.warn({ senderPhone }, 'Sender over the per-minute message budget; dropping');
       continue;
     }
 
@@ -289,7 +359,10 @@ async function processWebhookMessages(body: WebhookBody): Promise<void> {
             const caption = message.document?.caption || '';
             const text = caption || `Document: ${filename}`;
 
-            if (documentData && isChatPdfTooLarge(base64DecodedSize(documentData.data))) {
+            if (documentData && 'tooLarge' in documentData) {
+              logger.info({ messageId }, 'PDF over the chat size cap');
+              await sendText(senderPhone, chatPdfTooLargeText());
+            } else if (documentData && isChatPdfTooLarge(base64DecodedSize(documentData.data))) {
               logger.info({ messageId }, 'PDF over the chat size cap');
               await sendText(senderPhone, chatPdfTooLargeText());
             } else if (documentData) {

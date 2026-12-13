@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 from fastapi import APIRouter, Response
 from sqlalchemy import text
@@ -10,6 +11,16 @@ from ..logger import logger
 from ..queue.connection import get_arq_redis
 
 router = APIRouter()
+
+#: How long a readiness result is reused. The endpoint is auth-exempt and every
+#: call runs a Postgres query and a Redis PING, so an unauthenticated caller
+#: could otherwise drain the shared pool; a few seconds of staleness is fine for
+#: an orchestrator probe.
+READY_CACHE_SECONDS = 5.0
+
+_ready_lock = asyncio.Lock()
+# (monotonic expiry, status code, payload)
+_ready_cache: tuple[float, int, dict] | None = None
 
 
 @router.get("/health", tags=["Health"])
@@ -35,10 +46,27 @@ async def readiness_check(request: Request, response: Response):
     """
     Readiness probe.
 
-    Probes PostgreSQL and Redis. Returns 200 when both respond, 503 when
-    any check fails. Intended for uptime monitors (e.g. Uptime Kuma) and
-    orchestrators (e.g. Kubernetes readiness probes).
+    Probes PostgreSQL and Redis (the result is reused for a few seconds, see
+    ``READY_CACHE_SECONDS``). Returns 200 when both respond, 503 when any check
+    fails. Intended for uptime monitors (e.g. Uptime Kuma) and orchestrators
+    (e.g. Kubernetes readiness probes).
     """
+    global _ready_cache
+    now = time.monotonic()
+    cached = _ready_cache
+    if cached is None or now >= cached[0]:
+        async with _ready_lock:
+            now = time.monotonic()
+            cached = _ready_cache
+            if cached is None or now >= cached[0]:
+                status, payload = await _probe_readiness()
+                _ready_cache = (now + READY_CACHE_SECONDS, status, payload)
+                cached = _ready_cache
+    response.status_code = cached[1]
+    return cached[2]
+
+
+async def _probe_readiness() -> tuple[int, dict]:
     checks: dict[str, str] = {}
     healthy = True
 
@@ -59,7 +87,7 @@ async def readiness_check(request: Request, response: Response):
         checks["redis"] = f"fail: {type(exc).__name__}"
         healthy = False
 
-    if not healthy:
-        response.status_code = 503
-
-    return {"status": "ready" if healthy else "not_ready", "checks": checks}
+    return (200 if healthy else 503), {
+        "status": "ready" if healthy else "not_ready",
+        "checks": checks,
+    }

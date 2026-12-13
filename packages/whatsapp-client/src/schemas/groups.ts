@@ -1,5 +1,13 @@
 import { z } from 'zod';
 
+/**
+ * Ceiling on a shared-group answer, mirrored by `MAX_DERIVED_GROUPS` in the AI
+ * API's `services/shared_groups.py`. WhatsApp allows ~1024 groups per user, and
+ * each entry costs a live membership lookup in the client and a line in the
+ * agent's context window, so both platforms return at most this many.
+ */
+export const MAX_SHARED_GROUPS = 50;
+
 // Request: at least one identifier for the requesting user must be provided.
 // The caller (AI API) supplies these from the user's DB row, never from
 // user-typed text — this is what enforces the privacy boundary.
@@ -20,7 +28,7 @@ export const SharedGroupSchema = z.object({
 });
 
 export const SharedGroupsResponseSchema = z.object({
-  groups: z.array(SharedGroupSchema),
+  groups: z.array(SharedGroupSchema).max(MAX_SHARED_GROUPS),
 });
 
 export type SharedGroupsRequest = z.infer<typeof SharedGroupsRequestSchema>;

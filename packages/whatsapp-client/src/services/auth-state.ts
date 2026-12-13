@@ -14,11 +14,15 @@ import {
   useMultiFileAuthState,
   type AuthenticationState,
 } from '@whiskeysockets/baileys';
-import { access, copyFile, open, readFile, rename } from 'node:fs/promises';
+import { access, chmod, copyFile, mkdir, open, readFile, readdir, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { logger } from '../logger.js';
 
 const CREDS_FILE = 'creds.json';
+// The auth directory holds the live WhatsApp session: only the service user
+// may read it. Fix the umask-dependent defaults Baileys and `open` leave behind.
+const AUTH_DIR_MODE = 0o700;
+const AUTH_FILE_MODE = 0o600;
 
 // Tail of the creds write chain: one write at a time, in order. Never rejects.
 let pendingSave: Promise<void> = Promise.resolve();
@@ -29,6 +33,35 @@ async function exists(path: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Create/repair the auth directory's permissions: the directory 0700 and every
+ * credential file in it 0600. Baileys writes signal keys with its own writer
+ * (umask-dependent), so this runs at startup and after every creds save.
+ */
+export async function secureAuthDir(dir: string): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: AUTH_DIR_MODE });
+  try {
+    await chmod(dir, AUTH_DIR_MODE);
+  } catch (error) {
+    logger.warn({ error }, 'Could not restrict the auth directory permissions');
+    return;
+  }
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (error) {
+    logger.warn({ error }, 'Could not list the auth directory to restrict its files');
+    return;
+  }
+  for (const name of names) {
+    try {
+      await chmod(join(dir, name), AUTH_FILE_MODE);
+    } catch (error) {
+      logger.warn({ error, name }, 'Could not restrict an auth file permission');
+    }
   }
 }
 
@@ -51,6 +84,7 @@ export async function restoreCredsBackupIfCorrupt(dir: string): Promise<boolean>
     return false;
   }
   await copyFile(backupPath, credsPath);
+  await chmod(credsPath, AUTH_FILE_MODE).catch(() => undefined);
   logger.warn('creds.json was corrupt — restored it from creds.json.bak');
   return true;
 }
@@ -61,8 +95,9 @@ export async function writeCredsAtomically(dir: string, creds: unknown): Promise
   const tmpPath = `${credsPath}.tmp`;
   if (await parsesAsJson(credsPath)) {
     await copyFile(credsPath, `${credsPath}.bak`);
+    await chmod(`${credsPath}.bak`, AUTH_FILE_MODE).catch(() => undefined);
   }
-  const handle = await open(tmpPath, 'w');
+  const handle = await open(tmpPath, 'w', AUTH_FILE_MODE);
   try {
     await handle.writeFile(JSON.stringify(creds, BufferJSON.replacer));
     await handle.sync();
@@ -70,16 +105,23 @@ export async function writeCredsAtomically(dir: string, creds: unknown): Promise
     await handle.close();
   }
   await rename(tmpPath, credsPath);
+  await chmod(credsPath, AUTH_FILE_MODE).catch(() => undefined);
 }
 
 /** `useMultiFileAuthState` with an atomic, serialized `saveCreds`. */
 export async function useAtomicMultiFileAuthState(
   dir: string
 ): Promise<{ state: AuthenticationState; saveCreds: () => Promise<void> }> {
+  await secureAuthDir(dir);
   await restoreCredsBackupIfCorrupt(dir);
   const { state } = await useMultiFileAuthState(dir);
+  await secureAuthDir(dir);
   const saveCreds = (): Promise<void> => {
-    const run = pendingSave.then(() => writeCredsAtomically(dir, state.creds));
+    const run = pendingSave.then(async () => {
+      await writeCredsAtomically(dir, state.creds);
+      // Baileys may have written new signal keys since the last sweep.
+      await secureAuthDir(dir);
+    });
     pendingSave = run.catch(() => undefined);
     return run;
   };

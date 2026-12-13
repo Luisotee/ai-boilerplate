@@ -4,6 +4,9 @@ import { logger } from '../logger.js';
 import * as telegramApi from '../services/telegram-api.js';
 import { isFileTooBigError } from './util.js';
 
+/** Audio is sent to the paid STT endpoint; cap it before download/transcription. */
+const MAX_TRANSCRIPTION_BYTES = 16 * 1024 * 1024;
+
 export type VoiceExtraction =
   | { kind: 'ok'; transcription: string }
   | { kind: 'too-large' }
@@ -24,6 +27,11 @@ export async function extractAndTranscribeVoice(ctx: TelegramContext): Promise<V
   const voice = ctx.msg?.voice ?? ctx.msg?.audio;
   if (!voice) return { kind: 'no-voice' };
 
+  if (voice.file_size !== undefined && voice.file_size > MAX_TRANSCRIPTION_BYTES) {
+    logger.warn({ fileId: voice.file_id, size: voice.file_size }, 'Voice over the chat cap');
+    return { kind: 'too-large' };
+  }
+
   let buffer: Buffer;
   let filePath: string;
   try {
@@ -35,6 +43,11 @@ export async function extractAndTranscribeVoice(ctx: TelegramContext): Promise<V
     }
     logger.error({ error }, 'Error downloading voice message');
     return { kind: 'download-error' };
+  }
+
+  if (buffer.length > MAX_TRANSCRIPTION_BYTES) {
+    logger.warn({ fileId: voice.file_id, size: buffer.length }, 'Voice over the chat cap');
+    return { kind: 'too-large' };
   }
 
   const mimetype = voice.mime_type ?? 'audio/ogg';

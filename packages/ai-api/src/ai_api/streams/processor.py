@@ -16,7 +16,13 @@ from ..embeddings import create_embedding_service
 from ..formatting import markdown_to_whatsapp, render_reply
 from ..locale import t
 from ..logger import logger
-from ..plugins import ReplyDraft, reply_postprocessors, run_deps_extenders
+from ..plugins import (
+    ReplyDraft,
+    TextCheck,
+    reply_postprocessors,
+    run_deps_extenders,
+    run_generated_text_checks,
+)
 from ..queue.connection import get_redis_client
 from ..queue.utils import delete_job_image, get_job_images, save_job_chunk, set_job_metadata
 from ..reply_media import ReplyMedia, collect_reply_media, history_lines_for
@@ -47,6 +53,7 @@ async def process_chat_job_direct(
     image_mimetype: str | None = None,
     has_image: bool = False,
     has_document: bool = False,
+    document_ready: bool = False,
     document_id: str | None = None,
     document_path: str | None = None,
     document_filename: str | None = None,
@@ -83,6 +90,8 @@ async def process_chat_job_direct(
         image_mimetype: Image MIME type if image is attached (optional)
         has_image: Whether this message has an attached image
         has_document: Whether this message has an attached document (PDF)
+        document_ready: Whether the document was already parsed in this chat
+            (reused, no hand-off) and its content is searchable
         document_id: UUID of the document in knowledge base (optional)
         document_path: Path to the document file (optional)
         document_filename: Original filename of the document (optional)
@@ -247,6 +256,16 @@ async def process_chat_job_direct(
                 # it yet: say so, instead of asking it to analyze content it can't
                 # see (which invites a made-up summary).
                 message = t("document.agent_prompt", filename=document_filename)
+
+            elif document_ready:
+                # The same file is already parsed in this chat (routes/chat.py
+                # reused the completed copy): the agent must search it instead of
+                # answering from the filename or from the earlier "not ready"
+                # acknowledgement still in history. The user's own row is kept
+                # out of history, so their caption/question must travel with it.
+                message = t("document.ready_prompt", filename=document_filename)
+                if raw_user_text:
+                    message = f"{message}\n\n{raw_user_text}"
 
             # Step 3: Prepare agent dependencies
             agent_deps = AgentDeps(
@@ -423,6 +442,23 @@ async def process_chat_job_direct(
                     # the draft from before it ran.
                     logger.error(f"[Job {job_id}] Reply post-processor failed", exc_info=True)
             full_response = draft.text
+            # A plugin checks the final text against this run's real tool
+            # returns. Core only logs here: a written reply must still reach
+            # the user, and a plugin that wants to change it registers a reply
+            # post-processor (they ran above). A problem on the scheduled-send
+            # path, which has no post-processor, does reject and rewrite the text.
+            text_problems = run_generated_text_checks(
+                TextCheck(
+                    text=full_response,
+                    surface="reply",
+                    tool_returns=list(agent_deps.tool_returns),
+                    deps=agent_deps,
+                )
+            )
+            if text_problems:
+                logger.warning(
+                    f"[Job {job_id}] Generated-text check reported: {'; '.join(text_problems)}"
+                )
             # ReplyMedia is frozen: rebuild it with the post-processed media and
             # re-derive history lines, so saved history says what actually went.
             reply_media = dataclasses.replace(

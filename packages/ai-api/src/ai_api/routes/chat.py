@@ -1,6 +1,7 @@
 import base64
 import dataclasses
 import functools
+import hashlib
 import ipaddress
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -8,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic_ai import UsageLimitExceeded
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 
@@ -30,11 +32,15 @@ from ..locale import t
 from ..logger import logger
 from ..plugins import (
     ChatTurn,
+    DeliveredReply,
     ReplyDraft,
+    TextCheck,
     apply_redactors,
     interceptors,
     reply_postprocessors,
     run_deps_extenders,
+    run_generated_text_checks,
+    run_reply_delivered_hooks,
 )
 from ..queue.connection import get_redis_client
 from ..queue.schemas import (
@@ -51,7 +57,7 @@ from ..queue.utils import (
     save_job_image,
     save_job_images,
 )
-from ..runtime_config import runtime_config
+from ..runtime_config import RuntimeConfigUnavailable, runtime_config
 from ..schemas import (
     ChatRequest,
     ChatResponse,
@@ -61,14 +67,20 @@ from ..schemas import (
 )
 from ..services.autolink import try_autolink
 from ..services.dedup import claim_inbound, release_inbound
-from ..services.link import link_command_reply
-from ..streams.delivery import claim_delivery
+from ..services.link import link_command_reply, revoke_pending_link_code
+from ..streams.delivery import claim_delivery_once
 from ..streams.manager import add_message_to_stream
 from ..surfaces import is_app_jid, is_cli_jid
 from ..whatsapp import create_whatsapp_client
 from ..whitelist import Whitelist, chat_in_scope, parse_whitelist
 
 router = APIRouter()
+
+#: A chat PDF newer than this counts as "in flight" for the per-conversation
+#: bound. Longer than the parse timeout (``kb_processing_timeout_seconds``), so
+#: a live parse always blocks a second upload, but a row left 'processing' by a
+#: killed worker stops blocking within the conversation PDF's 24h TTL.
+CHAT_PDF_INFLIGHT_MINUTES = 30
 
 
 def _location_marker(location) -> str:
@@ -82,6 +94,90 @@ def _location_marker(location) -> str:
     marker = t("location.marker", latitude=location.latitude, longitude=location.longitude)
     extra = " ".join(part for part in (location.name, location.address) if part)
     return f"{marker} ({extra})" if extra else marker
+
+
+@dataclasses.dataclass(frozen=True)
+class _ChatPdfPlan:
+    """A chat PDF that passed validation.
+
+    ``content`` is None when the same file is already completed in this chat:
+    there is nothing to store and nothing to parse, so the question runs against
+    the existing copy.
+    """
+
+    file_hash: str
+    content: bytes | None
+
+
+class _ChatPdfRefused(Exception):
+    """A chat-PDF refusal the user reads as a normal reply."""
+
+
+def _plan_chat_pdf(db: Session, chat_request: ChatRequest) -> _ChatPdfPlan:
+    """Validate an attached chat PDF before the user's turn is saved.
+
+    Returns the content to store, or a plan without content when the same file
+    is already in this chat and readable: that copy is reused, so re-asking
+    about a PDF costs no parse.
+
+    Raises ``_ChatPdfRefused`` for a file that must not be processed now; the
+    route answers with its message instead of failing after the turn was saved.
+
+    Runs before ``save_message`` on purpose: a 409/413 used to leave the user's
+    question in history with no reply and reach the client as a generic error.
+    """
+    if chat_request.document_mimetype != "application/pdf":
+        raise _ChatPdfRefused(t("document.only_pdf"))
+    try:
+        pdf_content = base64.b64decode(chat_request.document_data)
+    except Exception:
+        raise _ChatPdfRefused(t("document.unreadable"))
+    if not pdf_content.startswith(b"%PDF-"):
+        raise _ChatPdfRefused(t("document.not_pdf"))
+
+    max_size_bytes = settings.chat_pdf_max_mb * 1024 * 1024
+    if len(pdf_content) > max_size_bytes:
+        raise _ChatPdfRefused(
+            t(
+                "document.chat_pdf_too_large",
+                size_mb=len(pdf_content) / 1024 / 1024,
+                max_mb=settings.chat_pdf_max_mb,
+            )
+        )
+
+    file_hash = hashlib.sha256(pdf_content).hexdigest()
+    live = db.query(KnowledgeBaseDocument).filter(
+        KnowledgeBaseDocument.is_conversation_scoped.is_(True),
+        KnowledgeBaseDocument.whatsapp_jid == chat_request.whatsapp_jid,
+        or_(
+            KnowledgeBaseDocument.expires_at.is_(None),
+            KnowledgeBaseDocument.expires_at > func.now(),
+        ),
+    )
+    # A completed copy of this exact file is the one to reuse. Checked before
+    # the in-flight bound: re-asking about a file that needs no parse must not
+    # be refused because some other PDF is still being processed.
+    if (
+        live.filter(
+            KnowledgeBaseDocument.file_hash == file_hash,
+            KnowledgeBaseDocument.status == "completed",
+        ).first()
+        is not None
+    ):
+        logger.info("Reusing an already-processed chat PDF for %s", chat_request.whatsapp_jid)
+        return _ChatPdfPlan(file_hash=file_hash, content=None)
+    # "In flight" means a recent row: a worker killed mid-parse leaves one
+    # 'processing' until the TTL, and that must not lock the chat out for a day.
+    if (
+        live.filter(
+            KnowledgeBaseDocument.status.in_(("queued", "processing")),
+            KnowledgeBaseDocument.created_at
+            > func.now() - timedelta(minutes=CHAT_PDF_INFLIGHT_MINUTES),
+        ).first()
+        is not None
+    ):
+        raise _ChatPdfRefused(t("document.pdf_in_flight"))
+    return _ChatPdfPlan(content=pdf_content, file_hash=file_hash)
 
 
 @functools.lru_cache(maxsize=1)
@@ -167,7 +263,13 @@ def _is_whitelisted(whatsapp_jid: str, phone: str | None = None) -> bool:
     authoritative for groups in that mode; this layer still enforces 1:1 chats.
     In the default `jid` mode groups are matched like any other chat id.
     """
-    raw = runtime_config.get("whitelist_phones")
+    try:
+        raw = runtime_config.get_strict("whitelist_phones")
+    except RuntimeConfigUnavailable:
+        # Fail closed: an unreachable settings overlay must never be read as
+        # "the operator disabled the whitelist" (see runtime_config.get_strict).
+        logger.error("Whitelist unavailable: denying access until settings can be read")
+        return False
     if not raw:
         return True
     return chat_in_scope(
@@ -226,6 +328,7 @@ async def link_phone(
         raise HTTPException(status_code=403, detail="Not authorized")
 
     user = get_or_create_user(db, link_request.whatsapp_jid, "private")
+    caller_user_id = str(user.id)
     result = try_autolink(
         db,
         user,
@@ -233,6 +336,13 @@ async def link_phone(
         link_request.contact_user_id,
         link_request.sender_user_id,
     )
+    if result.success:
+        # A code minted by either row before the merge must not outlive it: the
+        # phone proof has been given, and a later /unlink would revive the code.
+        async with get_redis_client() as redis_client:
+            await revoke_pending_link_code(redis_client, caller_user_id)
+            if result.kept_user_id:
+                await revoke_pending_link_code(redis_client, result.kept_user_id)
     return CommandResponse(is_command=True, response=result.message or "")
 
 
@@ -470,8 +580,12 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                     sender_name=chat_request.sender_name,
                 )
             if result is not None:
+                # Length only: the raw message can hold newlines, control bytes
+                # and user content, and this line is attacker-controlled.
                 logger.info(
-                    f"Command executed for {chat_request.whatsapp_jid}: {chat_request.message}"
+                    "Command executed for %s (%d chars)",
+                    chat_request.whatsapp_jid,
+                    len(chat_request.message or ""),
                 )
                 return CommandResponse(
                     is_command=True,
@@ -495,6 +609,23 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
             and chat_request.document_mimetype is not None
             and chat_request.document_filename is not None
         )
+
+        # Validate an attached PDF before the turn is saved. A refusal is sent as
+        # a normal reply (the clients render a CommandResponse as the answer),
+        # and a plan without content means a live copy of the same file is
+        # reused: no new document, the question runs against the copy already in
+        # this chat's knowledge base.
+        chat_pdf: _ChatPdfPlan | None = None
+        if has_document:
+            try:
+                chat_pdf = _plan_chat_pdf(db, chat_request)
+            except _ChatPdfRefused as refusal:
+                logger.info("Chat PDF refused for %s: %s", chat_request.whatsapp_jid, refusal)
+                return CommandResponse(
+                    is_command=True,
+                    response=str(refusal),
+                    contained_credentials=turn.contained_credentials,
+                )
 
         # For image messages, store with [Image] marker for history context
         if has_image:
@@ -620,32 +751,23 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                 job_data["image_mimetype"] = images[0]["mimetype"]
                 job_data["has_image"] = "true"
 
-            if has_document:
-                # Only support PDFs for now
-                if chat_request.document_mimetype != "application/pdf":
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Only PDF documents are supported",
-                    )
-
+            if chat_pdf is not None and chat_pdf.content is None:
+                # The same file is already completed in this chat: nothing is
+                # stored or parsed, but the job still says which document it
+                # asks about so the agent is told to search the indexed copy
+                # instead of answering from the filename or stale history.
+                job_data["document_ready"] = "true"
+                job_data["document_filename"] = chat_request.document_filename
+            elif chat_pdf is not None and chat_pdf.content is not None:
                 # Decode and save PDF file
                 doc_id = uuid.uuid4()
                 stored_filename = f"{doc_id}.pdf"
                 file_path = UPLOAD_DIR / stored_filename
+                pdf_content = chat_pdf.content
+                file_size = len(pdf_content)
+                file_hash = chat_pdf.file_hash
 
                 try:
-                    pdf_content = base64.b64decode(chat_request.document_data)
-                    file_size = len(pdf_content)
-
-                    # Check file size limit
-                    # Chat PDFs have their own, lower cap (they travel as base64 JSON)
-                    max_size_bytes = settings.chat_pdf_max_mb * 1024 * 1024
-                    if file_size > max_size_bytes:
-                        raise HTTPException(
-                            status_code=413,
-                            detail=f"Document too large ({file_size / 1024 / 1024:.1f} MB). Maximum: {settings.chat_pdf_max_mb} MB",
-                        )
-
                     with open(file_path, "wb") as f:
                         f.write(pdf_content)
 
@@ -653,8 +775,6 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                         f"Saved conversation PDF to {file_path} ({file_size / 1024:.1f} KB)"
                     )
 
-                except HTTPException:
-                    raise
                 except Exception as e:
                     logger.error(f"Error saving document: {str(e)}", exc_info=True)
                     raise HTTPException(status_code=500, detail="Failed to save document")
@@ -673,6 +793,7 @@ async def enqueue_chat(request: Request, chat_request: ChatRequest, db: Session 
                     whatsapp_jid=chat_request.whatsapp_jid,
                     expires_at=expires_at,
                     is_conversation_scoped=True,
+                    file_hash=file_hash,
                     whatsapp_message_id=chat_request.whatsapp_message_id,
                 )
                 db.add(document)
@@ -748,21 +869,23 @@ async def get_job_status(request: Request, job_id: str):
         async with get_redis_client() as redis_client:
             # Infer status from Redis data (job metadata + chunks)
             status = await get_stream_job_status(redis_client, job_id)
-
-            # A finished job's reply is delivered once: by this poll, or by the
-            # worker's push when the job outlived the clients' polling window
-            # (streams/delivery.py). If the push won, or the job was merged into
-            # a later job's reply (a burst), the client sends nothing.
+            metadata = None
             if status in ("complete", "failed"):
                 metadata = await get_job_metadata(redis_client, job_id)
-                if (metadata and metadata.get("merged_into")) or await claim_delivery(
-                    redis_client, job_id, "poll"
-                ) == "push":
+                # A job merged into a later job's reply has nothing of its own:
+                # the client sends nothing. No claim either, since nothing is
+                # delivered from here.
+                if metadata and metadata.get("merged_into"):
                     return JobStatusResponse(
                         job_id=job_id, status="complete", complete=True, silent=True
                     )
 
-            # Get chunks
+            # Read the reply before claiming its delivery. Claiming first spent
+            # the one-shot claim before the response was assembled, so any error
+            # after it (a Redis blip on the chunk read, a malformed media entry)
+            # made the client's retry come back silent and the delivered hooks
+            # never see a reply the user did get. Reads deliver nothing, so the
+            # exclusivity with the worker's push is unchanged.
             chunks = await get_job_chunks(redis_client, job_id)
             total_chunks = len(chunks)
 
@@ -782,16 +905,41 @@ async def get_job_status(request: Request, job_id: str):
                 response.full_response = "".join(chunk["content"] for chunk in chunks)
 
             # Images to send after the text (reply_media.py).
-            if status == "complete":
-                metadata = await get_job_metadata(redis_client, job_id)
-                if metadata and metadata.get("media"):
-                    response.media = [JobMedia(**item) for item in metadata["media"]]
+            if status == "complete" and metadata and metadata.get("media"):
+                response.media = [JobMedia(**item) for item in metadata["media"]]
 
             # Surface the agent error from metadata so the client can log it.
-            if status == "failed":
-                metadata = await get_job_metadata(redis_client, job_id)
-                if metadata:
-                    response.error = metadata.get("error")
+            if status == "failed" and metadata:
+                response.error = metadata.get("error")
+
+            # A finished job's reply is delivered once: by this poll, or by the
+            # worker's push when the job outlived the clients' polling window
+            # (streams/delivery.py). If the push won, the client sends nothing.
+            delivered_here = fresh_delivery = False
+            if status in ("complete", "failed"):
+                winner, fresh_delivery = await claim_delivery_once(redis_client, job_id, "poll")
+                if winner == "push":
+                    return JobStatusResponse(
+                        job_id=job_id, status="complete", complete=True, silent=True
+                    )
+                # Only the poll that created the claim hands the reply over; a
+                # repeat poll of the same finished job must not report a second
+                # delivery to the plugin hooks below.
+                delivered_here = status == "complete"
+
+            # Tell plugins which reply was actually delivered: exactly one poll
+            # creates the delivery claim, so this fires once per job (see
+            # streams/delivery.py). The client sends the text right after this.
+            if delivered_here and fresh_delivery:
+                await run_reply_delivered_hooks(
+                    DeliveredReply(
+                        job_id=job_id,
+                        whatsapp_jid=str((metadata or {}).get("whatsapp_jid") or ""),
+                        text=response.full_response or "",
+                        via="poll",
+                        metadata=metadata or {},
+                    )
+                )
 
             return response
 
@@ -1007,6 +1155,22 @@ async def chat(request: Request, chat_request: ChatRequest, db: Session = Depend
                     logger.error("Reply post-processor failed", exc_info=True)
             ai_response = draft.text
             saved_tool_calls = draft.tool_calls
+
+            # A plugin checks the final text against this run's real tool
+            # returns. Core only logs here: a written reply must still reach
+            # the user, and a plugin that wants to change it registers a reply
+            # post-processor (they ran above). A problem on the scheduled-send
+            # path, which has no post-processor, does reject and rewrite the text.
+            text_problems = run_generated_text_checks(
+                TextCheck(
+                    text=ai_response,
+                    surface="reply",
+                    tool_returns=list(agent_deps.tool_returns),
+                    deps=agent_deps,
+                )
+            )
+            if text_problems:
+                logger.warning(f"Generated-text check reported: {'; '.join(text_problems)}")
 
             # Same backstop as streams/processor.py: the model drifts into Markdown.
             ai_response = markdown_to_whatsapp(ai_response)

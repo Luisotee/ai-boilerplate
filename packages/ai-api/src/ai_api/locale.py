@@ -241,9 +241,24 @@ _STRINGS: dict[str, dict[str, str]] = {
             "reaction on my message when it's ready (❌ if it fails), and then I can ask "
             "questions about it."
         ),
+        "document.ready_prompt": (
+            "I attached a document called '{filename}' again. It is already indexed in this "
+            "chat's knowledge base: use search_knowledge_base to answer from its content, "
+            "not from its filename or from what was said before."
+        ),
         "document.ack": (
             "I have uploaded a document called '{filename}'. It is being processed; "
             "I'll let you know when it's ready."
+        ),
+        "document.only_pdf": "Only PDF documents are supported.",
+        "document.not_pdf": "That file is not a PDF.",
+        "document.unreadable": ("I couldn't read the attached document. Please send it again."),
+        "document.chat_pdf_too_large": (
+            "That PDF is too large ({size_mb:.1f} MB). The limit for a PDF sent in chat is "
+            "{max_mb} MB."
+        ),
+        "document.pdf_in_flight": (
+            "A PDF from this chat is still being processed. Send this one once it finishes."
         ),
         "notice.expired": "Sorry, I couldn't answer your message in time. Please send it again.",
         "location.marker": "[Location: {latitude}, {longitude}]",
@@ -707,9 +722,26 @@ _STRINGS: dict[str, dict[str, str]] = {
             "minha mensagem quando estiver pronto (❌ se falhar), e então poderei fazer "
             "perguntas sobre ele."
         ),
+        "document.ready_prompt": (
+            "Anexei novamente um documento chamado '{filename}'. Ele já está indexado na "
+            "base de conhecimento deste chat: use search_knowledge_base para responder a "
+            "partir do conteúdo dele, não do nome do arquivo nem do que foi dito antes."
+        ),
         "document.ack": (
             "Recebi um documento chamado '{filename}'. Ele está sendo processado; aviso "
             "quando estiver pronto."
+        ),
+        "document.only_pdf": "Só documentos PDF são suportados.",
+        "document.not_pdf": "Esse arquivo não é um PDF.",
+        "document.unreadable": (
+            "Não consegui ler o documento anexado. Envie-o novamente, por favor."
+        ),
+        "document.chat_pdf_too_large": (
+            "Esse PDF é grande demais ({size_mb:.1f} MB). O limite para um PDF enviado no "
+            "chat é {max_mb} MB."
+        ),
+        "document.pdf_in_flight": (
+            "Um PDF deste chat ainda está sendo processado. Envie este quando ele terminar."
         ),
         "notice.expired": (
             "Desculpe, não consegui responder sua mensagem a tempo. Envie-a novamente."

@@ -2,6 +2,7 @@ from pydantic_ai import RunContext
 
 from ...formatting import markdown_to_whatsapp
 from ...logger import logger
+from ...surfaces import delivers_through_chat_client
 from ..core import AgentDeps, agent
 from ._surface import chat_client_only
 
@@ -33,6 +34,12 @@ async def send_whatsapp_reaction(ctx: RunContext[AgentDeps], emoji: str) -> str:
     logger.info("=" * 80)
 
     deps = ctx.deps
+
+    # Defence in depth: `prepare=chat_client_only` hides this tool, but a model
+    # that still emits the call (a replayed history, a cached plan) must not make
+    # the AI API send through a chat client the turn did not come from.
+    if not delivers_through_chat_client(deps.client_id, deps.whatsapp_jid):
+        return "This tool is only available in a chat conversation."
 
     if not deps.whatsapp_client:
         return "WhatsApp client not available. Cannot send reaction."
@@ -85,6 +92,12 @@ async def send_whatsapp_location(
     logger.info("=" * 80)
 
     deps = ctx.deps
+
+    # Defence in depth: `prepare=chat_client_only` hides this tool, but a model
+    # that still emits the call (a replayed history, a cached plan) must not make
+    # the AI API send through a chat client the turn did not come from.
+    if not delivers_through_chat_client(deps.client_id, deps.whatsapp_jid):
+        return "This tool is only available in a chat conversation."
 
     if not deps.whatsapp_client:
         return "WhatsApp client not available. Cannot send location."
@@ -144,6 +157,12 @@ async def send_whatsapp_contact(
 
     deps = ctx.deps
 
+    # Defence in depth: `prepare=chat_client_only` hides this tool, but a model
+    # that still emits the call (a replayed history, a cached plan) must not make
+    # the AI API send through a chat client the turn did not come from.
+    if not delivers_through_chat_client(deps.client_id, deps.whatsapp_jid):
+        return "This tool is only available in a chat conversation."
+
     if not deps.whatsapp_client:
         return "WhatsApp client not available. Cannot send contact."
 
@@ -189,6 +208,12 @@ async def send_whatsapp_message(ctx: RunContext[AgentDeps], text: str) -> str:
     logger.info("=" * 80)
 
     deps = ctx.deps
+
+    # Defence in depth: `prepare=chat_client_only` hides this tool, but a model
+    # that still emits the call (a replayed history, a cached plan) must not make
+    # the AI API send through a chat client the turn did not come from.
+    if not delivers_through_chat_client(deps.client_id, deps.whatsapp_jid):
+        return "This tool is only available in a chat conversation."
 
     if not deps.whatsapp_client:
         return "WhatsApp client not available. Cannot send message."

@@ -2,6 +2,12 @@ import './instrument.js';
 import { Sentry } from './instrument.js';
 import { config } from './config.js';
 import { hasValidApiKey, hasValidMetricsKey } from './utils/api-key.js';
+import { allowUnauthenticatedRequest } from './utils/unauth-budget.js';
+
+// Unauthenticated requests have no API-key check to slow them down; these are
+// generous per-IP, one-minute budgets.
+const FAILED_AUTH_MAX_PER_MINUTE = 20;
+const WEBHOOK_MAX_PER_MINUTE = 240;
 import Fastify from 'fastify';
 import FastifySwagger from '@fastify/swagger';
 import FastifySwaggerUI from '@fastify/swagger-ui';
@@ -123,6 +129,11 @@ async function start() {
   // Initialize Fastify with built-in Pino logger and ZodTypeProvider
   const isDev = process.env.NODE_ENV !== 'production';
   const app = Fastify({
+    // Per-IP budgets (auth attempts, webhook) key on request.ip. Behind a
+    // same-host reverse proxy every request would look like 127.0.0.1 and share
+    // one global budget, so honour X-Forwarded-For from loopback peers only: a
+    // directly connected remote client can never spoof it.
+    trustProxy: 'loopback',
     logger: {
       level: config.logLevel,
       ...(isDev && {
@@ -186,6 +197,14 @@ async function start() {
       (config.docsEnabled && path.startsWith('/docs')) ||
       path === '/webhook'
     ) {
+      // The webhook is exempt from the API key (the platform signs it), so it
+      // needs its own per-IP budget instead of an unbounded JSON/HMAC path.
+      if (
+        path === '/webhook' &&
+        !allowUnauthenticatedRequest('webhook', request.ip, WEBHOOK_MAX_PER_MINUTE)
+      ) {
+        return reply.code(429).send({ error: 'Too many webhook requests' });
+      }
       return;
     }
     // /metrics takes the API key as X-API-Key or a bearer token for a scraper.
@@ -197,6 +216,11 @@ async function start() {
       return;
     }
     if (!hasValidApiKey(request.headers['x-api-key'], config.whatsappApiKey)) {
+      // Counted before the 401: the rate limiter never sees rejected requests,
+      // so without this budget key guessing is unlimited.
+      if (!allowUnauthenticatedRequest('auth', request.ip, FAILED_AUTH_MAX_PER_MINUTE)) {
+        return reply.code(429).send({ error: 'Too many failed authentication attempts' });
+      }
       app.log.warn({ url: request.url, ip: request.ip }, 'Unauthorized request');
       return reply.code(401).send({ error: 'Invalid or missing API key' });
     }

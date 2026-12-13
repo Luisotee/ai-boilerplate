@@ -1,11 +1,30 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from .config import settings
+from .runtime_config import runtime_config
+
+# Pydantic-level ceilings, enforced before base64 decode. Base64 is ~4/3 the
+# raw size, so these derive from the raw caps the chat clients apply (16 MB per
+# image, CHAT_PDF_MAX_MB per chat PDF). They are read once at import; a runtime
+# change to CHAT_PDF_MAX_MB is still enforced server-side in routes/chat.py,
+# these only bound what is accepted into memory. The TTS text cap is NOT frozen
+# here: tts_max_text_length is a hot setting, so TTSRequest checks it per
+# request (see _bounded_tts_text).
+MAX_BASE64_IMAGE_CHARS = (16 * 1024 * 1024 * 4) // 3 + 4096
+MAX_BASE64_DOCUMENT_CHARS = (settings.chat_pdf_max_mb * 1024 * 1024 * 4) // 3 + 4096
+# A WhatsApp text can reach 65,536 characters (and a long voice-note transcript
+# travels as `message` too): a lower cap turned those into a 422 the clients show
+# as a generic failure. The body limit middleware still bounds the request.
+MAX_MESSAGE_CHARS = 65_536
 
 
 class ImageInput(BaseModel):
-    data: str = Field(..., description="Base64-encoded image data")
+    data: str = Field(
+        ..., max_length=MAX_BASE64_IMAGE_CHARS, description="Base64-encoded image data"
+    )
     mimetype: str = Field(..., description="Image MIME type (e.g., image/jpeg)")
 
 
@@ -20,7 +39,7 @@ class LocationData(BaseModel):
 
 class ChatRequest(BaseModel):
     whatsapp_jid: str = Field(..., description="User's WhatsApp JID")
-    message: str = Field(..., description="User's message text")
+    message: str = Field(..., max_length=MAX_MESSAGE_CHARS, description="User's message text")
     conversation_type: Literal["private", "group"] = Field(
         ..., description="Conversation type (private or group)"
     )
@@ -31,7 +50,9 @@ class ChatRequest(BaseModel):
         description="Display name of the conversation (contact's pushName, or group subject)",
     )
     whatsapp_message_id: str | None = Field(None, description="WhatsApp message ID for reactions")
-    image_data: str | None = Field(None, description="Base64-encoded image data for vision")
+    image_data: str | None = Field(
+        None, max_length=MAX_BASE64_IMAGE_CHARS, description="Base64-encoded image data for vision"
+    )
     image_mimetype: str | None = Field(None, description="Image MIME type (e.g., image/jpeg)")
     images: list[ImageInput] | None = Field(
         None,
@@ -39,7 +60,9 @@ class ChatRequest(BaseModel):
         description="Several images sent together (an album), answered in one run; "
         "added after image_data when both are set",
     )
-    document_data: str | None = Field(None, description="Base64-encoded PDF document data")
+    document_data: str | None = Field(
+        None, max_length=MAX_BASE64_DOCUMENT_CHARS, description="Base64-encoded PDF document data"
+    )
     document_mimetype: str | None = Field(
         None, description="Document MIME type (e.g., application/pdf)"
     )
@@ -173,6 +196,20 @@ class TTSRequest(BaseModel):
     format: Literal["ogg", "mp3", "wav", "flac"] = Field(
         "ogg", description="Output audio format (default: ogg for WhatsApp compatibility)"
     )
+
+    @field_validator("text")
+    @classmethod
+    def _bounded_tts_text(cls, value: str) -> str:
+        """Cap early, at the *current* hot limit rather than the import-time one.
+
+        A static ``max_length`` froze ``tts_max_text_length`` when the module
+        loaded, so an operator raising it through /admin/settings still got 422s
+        until a restart. tts.validate_tts_text applies the same check again.
+        """
+        limit = runtime_config.get("tts_max_text_length")
+        if len(value) > limit:
+            raise ValueError(f"Text too long ({len(value)} chars). Maximum: {limit} chars")
+        return value
 
 
 class CommandResponse(BaseModel):

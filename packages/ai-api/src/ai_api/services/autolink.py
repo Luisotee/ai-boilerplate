@@ -76,6 +76,9 @@ class AutolinkResult:
     #: Messages discarded from the Telegram orphan row, so the reply can be
     #: explicit about what the merge threw away.
     discarded_messages: int = 0
+    #: ``users.id`` of the kept WhatsApp row after a successful merge, so the
+    #: caller can revoke any link code it minted before the link existed.
+    kept_user_id: str | None = None
 
 
 def normalize_shared_phone(raw: str | None) -> str | None:
@@ -274,4 +277,5 @@ def try_autolink(
             f"share the same memory.{note}"
         ),
         discarded_messages=discarded,
+        kept_user_id=str(whatsapp_user.id),
     )

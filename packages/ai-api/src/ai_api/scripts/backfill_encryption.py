@@ -174,7 +174,12 @@ def _backfill_reports(db, *, dry_run: bool, limit: int = 0) -> tuple[int, int, i
     last_id = None
     while True:
         q = db.query(
-            BugReport.id, BugReport.error_detail, BugReport.context, BugReport.created_at
+            BugReport.id,
+            BugReport.error_detail,
+            BugReport.context,
+            BugReport.title,
+            BugReport.description,
+            BugReport.created_at,
         ).order_by(BugReport.created_at, BugReport.id)
         if last_ts is not None:
             q = q.filter(
@@ -189,12 +194,39 @@ def _backfill_reports(db, *, dry_run: bool, limit: int = 0) -> tuple[int, int, i
         rows = q.limit(BATCH_SIZE).all()
         if not rows:
             break
-        for report_id, error_detail, context, row_ts in rows:
+        for report_id, error_detail, context, title, description, row_ts in rows:
             if limit and reports_scanned >= limit:
                 break
             last_ts, last_id = row_ts, report_id
             reports_scanned += 1
             changed = False
+            # Title and description are chat content on newer rows; older rows
+            # hold them in plaintext, so wrap them here too.
+            conflicted = False
+            for column, stored in (("title", title), ("description", description)):
+                if not stored:
+                    continue
+                new_value, column_changed = _encrypt_value(stored)
+                if not column_changed:
+                    continue
+                changed = True
+                if not dry_run:
+                    res = db.execute(
+                        update(BugReport)
+                        .where(BugReport.id == report_id, getattr(BugReport, column) == stored)
+                        .values({column: new_value})
+                    )
+                    if res.rowcount != 1:
+                        skipped += 1
+                        reports_changed += 1
+                        logger.warning(
+                            "backfill: bug report %s changed concurrently, skipping",
+                            report_id,
+                        )
+                        conflicted = True
+                        break
+            if conflicted:
+                continue
             new_detail, detail_changed = _encrypt_value(error_detail)
             if detail_changed:
                 changed = True

@@ -280,7 +280,7 @@ export async function markAsRead(messageId: string): Promise<void> {
       { status: response.status, body: errorBody, messageId },
       'Failed to mark message as read'
     );
-    throw new Error(`Graph API error ${response.status}: ${errorBody}`);
+    throw new Error(`Graph API error ${response.status}`);
   }
 
   logger.debug({ messageId }, 'Message marked as read');
@@ -413,6 +413,62 @@ export function isAllowedMediaUrl(url: string): boolean {
   );
 }
 
+/** Most redirects a media fetch may follow; each hop is re-validated. */
+const MAX_MEDIA_REDIRECTS = 2;
+/** Error bodies are for logs only: never buffer more than this. */
+const MAX_ERROR_BODY_BYTES = 64 * 1024;
+
+/**
+ * Fetch a Graph/Meta URL without letting a redirect escape the Meta host
+ * allowlist: every hop's Location is validated with `isAllowedMediaUrl` before
+ * it is followed (`fetch`'s default would follow anywhere).
+ */
+async function fetchMediaUrl(
+  url: string,
+  options: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  let current = url;
+  for (let hop = 0; ; hop += 1) {
+    const response = await fetchWithTimeout(current, { ...options, redirect: 'manual' }, timeoutMs);
+    if (response.status < 300 || response.status >= 400) return response;
+    const location = response.headers.get('location');
+    await response.body?.cancel().catch(() => undefined);
+    if (!location) {
+      throw new Error('Graph API media redirect without a Location header');
+    }
+    const next = new URL(location, current).toString();
+    if (!isAllowedMediaUrl(next)) {
+      throw new Error('Graph API media redirect left the Meta host allowlist');
+    }
+    if (hop >= MAX_MEDIA_REDIRECTS) {
+      throw new Error('Graph API media redirect chain is too long');
+    }
+    current = next;
+  }
+}
+
+/** Read at most `MAX_ERROR_BODY_BYTES` of an error body, for the log line. */
+async function readErrorBody(response: Response): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const remaining = MAX_ERROR_BODY_BYTES - total;
+    const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+    chunks.push(Buffer.from(slice));
+    total += slice.byteLength;
+    if (total >= MAX_ERROR_BODY_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      break;
+    }
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
 /**
  * Download a media file from the Graph API.
  *
@@ -435,7 +491,7 @@ export async function downloadMedia(
 
   logger.debug({ mediaId }, 'Fetching media URL from Graph API');
 
-  const metadataResponse = await fetchWithTimeout(
+  const metadataResponse = await fetchMediaUrl(
     metadataUrl,
     {
       method: 'GET',
@@ -447,12 +503,12 @@ export async function downloadMedia(
   );
 
   if (!metadataResponse.ok) {
-    const errorBody = await metadataResponse.text();
+    const errorBody = await readErrorBody(metadataResponse);
     logger.error(
       { status: metadataResponse.status, body: errorBody, mediaId },
       'Failed to fetch media metadata'
     );
-    throw new Error(`Graph API media metadata error ${metadataResponse.status}: ${errorBody}`);
+    throw new Error(`Graph API media metadata error ${metadataResponse.status}`);
   }
 
   const metadata = (await metadataResponse.json()) as MediaUrlResponse;
@@ -464,7 +520,7 @@ export async function downloadMedia(
   }
   logger.debug({ mediaId }, 'Downloading media binary');
 
-  const fileResponse = await fetchWithTimeout(
+  const fileResponse = await fetchMediaUrl(
     metadata.url,
     {
       method: 'GET',
@@ -476,12 +532,12 @@ export async function downloadMedia(
   );
 
   if (!fileResponse.ok) {
-    const errorBody = await fileResponse.text();
+    const errorBody = await readErrorBody(fileResponse);
     logger.error(
       { status: fileResponse.status, body: errorBody, mediaId },
       'Failed to download media file'
     );
-    throw new Error(`Graph API media download error ${fileResponse.status}: ${errorBody}`);
+    throw new Error(`Graph API media download error ${fileResponse.status}`);
   }
 
   const announced = Number(fileResponse.headers.get('content-length'));

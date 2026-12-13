@@ -21,7 +21,7 @@ An unknown `BOT` raises. It is called in `main.py` (after `setup_instrumentation
 - `tool_trace.RESULT_TOOLS` / `READ_TOOLS` / `WRITE_RESULT_TOOLS`;
 - `effective_prompt._HOOK_HELPERS`.
 
-**Sync or async is checked at registration.** Hooks core awaits (startup/shutdown, commands, chat interceptors, tool filters, reply post-processors, worker tasks and startups, system-send `prepare`/`tick`) must be `async def` (a `functools.partial` of one or a `functools.wraps` decorator over one is fine; a lambda or hand-rolled sync wrapper returning a coroutine is not, unless marked with `inspect.markcoroutinefunction`). Hooks core calls directly (redactors, edit guards, broadcast filters, scheduled-send text checks, weekly-recap summaries, `on_user_merge`/`on_user_clean`) must be plain `def`; a deps extender may be either, since core awaits an awaitable result. A mismatch raises `TypeError` in `setup()`, so `check_boot` fails instead of the hook failing on every call.
+**Sync or async is checked at registration.** Hooks core awaits (startup/shutdown, commands, chat interceptors, tool filters, reply post-processors, reply-delivery hooks, worker tasks and startups, system-send `prepare`/`tick`) must be `async def` (a `functools.partial` of one or a `functools.wraps` decorator over one is fine; a lambda or hand-rolled sync wrapper returning a coroutine is not, unless marked with `inspect.markcoroutinefunction`). Hooks core calls directly (redactors, edit guards, broadcast filters, generated-text checks, scheduled-send text checks, weekly-recap summaries, `on_user_merge`/`on_user_clean`) must be plain `def`; a deps extender may be either, since core awaits an awaitable result. A mismatch raises `TypeError` in `setup()`, so `check_boot` fails instead of the hook failing on every call.
 
 ### Group 1: Models
 
@@ -131,6 +131,26 @@ reg.reply_postprocessor(fn: Callable[[ReplyDraft], Awaitable[ReplyDraft]])
 
 `media` holds `JobMediaItem` dicts (`{"index", "caption", "mimetype", "url"}`, defined in `ai_api.reply_media`), the same entries core stores in job metadata for the clients to fetch. It is not a list of `ReplyImage` objects. Core applies the returned `media` and `tool_calls` and re-derives the saved history lines from the final list, so history matches what was sent. Each post-processor is wrapped in its own `try/except`: a plugin that raises is logged with `exc_info` and skipped, and the reply continues with the previous draft. Plugins call `ai_api.services.bug_reports.record_auto_report` themselves through `asyncio.to_thread`.
 
+**Generated-text checks** let a plugin compare the finished text with what the run's tools actually returned (a model can state a figure or fact no tool produced).
+
+```python
+@dataclass
+class TextCheck:
+    text: str
+    surface: Literal["reply", "scheduled_send"]
+    tool_returns: list[tuple[str, str]]   # (tool name, real returned text)
+    deps: AgentDeps | None                # deps.ext is the plugin's own slot
+
+reg.generated_text_check(fn: Callable[[TextCheck], list[str]])
+```
+
+Core runs every check on:
+
+- **a chat reply**, after its reply post-processors, in `streams/processor.py` and the sync `/chat` route (`surface="reply"`). A problem is logged at warning level; core never drops or rewrites a reply that is already written. Register a reply post-processor for that.
+- **scheduled-send generation** (`scheduled_sends/agent_run.py`, `surface="scheduled_send"`), where reply post-processors do not run. Its problems join `agent_run.problems`, exactly like `scheduled_send_text_check`, so they drive the rewrite loop (`t("sched_agent.rewrite")`); a text that still has a problem after both attempts is rejected and the send reports `guardrails`.
+
+A check that raises is logged and skipped; it never fails the reply or the send. `deps.tool_returns` holds the whole run's returns (both attempts on the scheduled-send path), captured before the saved trace filters write results.
+
 ### Group 8: Worker, broadcasts, scheduled sends, data lifecycle
 
 **Worker tasks:**
@@ -156,7 +176,20 @@ reg.reply_postprocessor(fn: Callable[[ReplyDraft], Awaitable[ReplyDraft]])
   - `placeholder: str` (e.g. `"{regiao}"`).
   - `missing_region_hint: str | None`: used by the scheduled-task notice.
 - `reg.system_send(key, *, prepare: async fn(run_id, token: datetime, http_client), tick: async fn(), timeout: float)`. `runner.prepare_run` calls `prepare` for a send whose `system_key == key`, after the cancelled check. The scheduled-send scheduler tick calls `tick()` after `fire_due`.
-- `reg.scheduled_send_text_check(fn(text) -> list[str])`: its problems join `agent_run.problems`, which drives the rewrite loop (`t("sched_agent.rewrite")`).
+- `reg.scheduled_send_text_check(fn(text) -> list[str])`: its problems join `agent_run.problems`, which drives the rewrite loop (`t("sched_agent.rewrite")`). Text-only; use `reg.generated_text_check` when the check needs the run's tool returns or `deps`.
+- `reg.on_reply_delivered(fn(event) -> Awaitable[None])`: told which reply was actually delivered, once per job. `event` is:
+
+  ```python
+  @dataclass
+  class DeliveredReply:
+      job_id: str
+      whatsapp_jid: str
+      text: str                              # as delivered (WhatsApp markup)
+      via: Literal["poll", "push"]           # poll = client took it; push = worker sent it
+      metadata: Mapping[str, Any]            # job metadata: user_id, conversation_type, media, …
+  ```
+
+  Exactly one delivery happens per job: the poll that creates the Redis claim `job:claim:{job_id}` (`GET /chat/job/{id}`, `via="poll"`) or the worker's late push (`streams/delivery.py`, `via="push"`). A repeat poll of the same job does not fire it again; a merged burst does not deliver the absorbed job. A bot uses it to bind state it showed in the reply (e.g. a pending preview) to the reply that delivered it. The hook runs after delivery; a raise is logged and never duplicates or loses the reply.
 - `reg.weekly_recap_summary(fn(db) -> WeeklyRecapSummary | None)`: replaces core's disabled card in `routes/scheduled_sends._weekly_recap`.
 
 **Data lifecycle:**

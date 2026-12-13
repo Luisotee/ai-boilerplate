@@ -8,7 +8,7 @@ never call the agent.
 
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -17,7 +17,7 @@ from ..embeddings import create_embedding_service
 from ..logger import logger
 from ..schemas import EditMessageRequest, MessageEventResponse, RevokeMessageRequest
 from ..services.message_events import edit_message, revoke_message
-from .chat import _is_whitelisted
+from .chat import _is_allowed
 
 router = APIRouter()
 
@@ -47,24 +47,27 @@ async def revoke(request: RevokeMessageRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/chat/edit", response_model=MessageEventResponse, tags=["Chat"])
-async def edit(request: EditMessageRequest, db: Session = Depends(get_db)):
+async def edit(request: Request, edit_request: EditMessageRequest, db: Session = Depends(get_db)):
     """Replace the saved copy of an edited message and re-embed it.
 
     If the new embedding can't be generated the old one is dropped, so the
     edited-away text can no longer surface through semantic search.
     """
-    if not _is_whitelisted(request.whatsapp_jid, request.phone):
-        logger.warning(f"Blocked edit for non-whitelisted JID: {request.whatsapp_jid}")
+    # `_is_allowed`, not `_is_whitelisted`: a `cli:` row is reachable only from
+    # loopback (or by its exact entry), as on every other chat route. An empty
+    # whitelist must not admit a terminal-chat edit from elsewhere.
+    if not _is_allowed(request, edit_request.whatsapp_jid, edit_request.phone):
+        logger.warning(f"Blocked edit for non-whitelisted JID: {edit_request.whatsapp_jid}")
         raise HTTPException(status_code=403, detail="Not authorized")
 
     try:
         rows = edit_message(
             db,
-            request.whatsapp_jid,
-            request.whatsapp_message_id,
-            request.message,
-            sender_jid=request.sender_jid,
-            phone=request.phone,
+            edit_request.whatsapp_jid,
+            edit_request.whatsapp_message_id,
+            edit_request.message,
+            sender_jid=edit_request.sender_jid,
+            phone=edit_request.phone,
         )
         if not rows:
             return MessageEventResponse(changed=0)
@@ -88,7 +91,7 @@ async def edit(request: EditMessageRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=500, detail="Internal server error")
 
     logger.info(
-        f"Updated {len(rows)} edited message(s) {request.whatsapp_message_id} "
-        f"in {request.whatsapp_jid}"
+        f"Updated {len(rows)} edited message(s) {edit_request.whatsapp_message_id} "
+        f"in {edit_request.whatsapp_jid}"
     )
     return MessageEventResponse(changed=len(rows))

@@ -24,12 +24,12 @@
  */
 import { config } from '../config.js';
 import { logger } from '../logger.js';
-import { fetchWithTimeout } from '../utils/fetch.js';
 import { parseWhitelist, type Whitelist } from '../utils/whitelist.js';
 
 export const LIVE_WHITELIST_TTL_MS = 10_000;
 export const FAILURE_RETRY_MS = 2_000;
 const WARN_EVERY_MS = 60_000;
+const MAX_BODY_BYTES = 256 * 1024;
 
 let cached: Whitelist | null = null;
 let cachedRaw: string | undefined;
@@ -37,15 +37,39 @@ let expiresAt = 0;
 let inflight: Promise<Whitelist | null> | null = null;
 let lastWarnAt = -Infinity;
 
+/** Read a response body under a hard byte cap, so a stalled or huge body settles. */
+async function readCappedText(response: Response, maxBytes: number): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return response.text();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`Whitelist body exceeds ${maxBytes} bytes`);
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
 async function fetchWhitelist(): Promise<Whitelist | null> {
+  // The deadline covers the BODY read too, not just the headers: a stalled body
+  // must settle, or every caller keeps sharing the wedged in-flight promise.
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), config.timeouts.polling);
   try {
-    const response = await fetchWithTimeout(
-      `${config.aiApiUrl}/chat/whitelist`,
-      { headers: { 'X-API-Key': config.aiApiKey } },
-      config.timeouts.polling
-    );
+    const response = await fetch(`${config.aiApiUrl}/chat/whitelist`, {
+      headers: { 'X-API-Key': config.aiApiKey },
+      signal: controller.signal,
+    });
     if (!response.ok) throw new Error(`AI API returned ${response.status}`);
-    const body = (await response.json()) as { whitelist_phones?: unknown };
+    const body = JSON.parse(await readCappedText(response, MAX_BODY_BYTES)) as {
+      whitelist_phones?: unknown;
+    };
     if (typeof body?.whitelist_phones !== 'string') throw new Error('Malformed whitelist body');
 
     const raw = body.whitelist_phones;
@@ -71,6 +95,8 @@ async function fetchWhitelist(): Promise<Whitelist | null> {
       );
     }
     return null;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 

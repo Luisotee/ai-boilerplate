@@ -10,6 +10,7 @@ Follows functional programming style with pure functions for:
 Pattern mirrors transcription.py for consistency.
 """
 
+import asyncio
 import io
 
 from google import genai
@@ -19,6 +20,11 @@ from pydub import AudioSegment
 from .config import settings
 from .logger import logger
 from .runtime_config import runtime_config
+
+#: Wall-clock bound on one synthesis request, in seconds (the SDK takes
+#: milliseconds). Non-streaming calls get no default deadline, and the call
+#: blocks its thread until the provider answers.
+TTS_TIMEOUT_SECONDS = 60
 
 # Voice mappings by language code
 TTS_VOICES = {
@@ -92,7 +98,11 @@ def create_genai_client(api_key: str | None) -> genai.Client | None:
         return None
 
     try:
-        client = genai.Client(api_key=api_key)
+        client = genai.Client(
+            api_key=api_key,
+            # Explicit deadline: no default timeout exists for non-streaming calls.
+            http_options=types.HttpOptions(timeout=TTS_TIMEOUT_SECONDS * 1000),
+        )
         logger.info(f"Gemini TTS client initialized (model: {settings.tts_model})")
         return client
     except Exception as e:
@@ -128,7 +138,10 @@ async def synthesize_speech(
         # Prepend TTS instruction to make intent clear to the model
         tts_prompt = f"Say the following text: {text}"
 
-        response = client.models.generate_content(
+        # The genai call is synchronous: run it off the event loop so one
+        # synthesis does not stall every other request in this process.
+        response = await asyncio.to_thread(
+            client.models.generate_content,
             model=tts_model,
             contents=tts_prompt,
             config=types.GenerateContentConfig(

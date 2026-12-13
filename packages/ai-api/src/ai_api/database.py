@@ -495,7 +495,10 @@ class BugReport(Base):
     # 'open' | 'resolved' | 'ignored'
     status = Column(String(16), nullable=False, index=True, default="open")
     category = Column(String(32), nullable=True)
-    title = Column(String(200), nullable=False)
+    # Text, not String(200): the stored value is an encryption envelope, longer
+    # than the plaintext it wraps (see message_crypto). The plaintext cap is
+    # applied by services/bug_reports.py TITLE_MAX.
+    title = Column(Text, nullable=False)
     description = Column(Text, nullable=False, default="")
     # SET NULL: the report outlives a deleted user row (e.g. a /link orphan).
     user_id = Column(
@@ -537,7 +540,9 @@ class GroupTopic(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     block_key = Column(String(64), nullable=False, index=True)
-    subject = Column(String(200), nullable=False)
+    # Text, not String(200): stored as an encryption envelope, longer than the
+    # 200-character plaintext cap in rag/group_topics.py.
+    subject = Column(Text, nullable=False)
     summary = Column(Text, nullable=False)
     start_at = Column(DateTime, nullable=False)
     end_at = Column(DateTime, nullable=False)
@@ -978,6 +983,54 @@ def _clean_profile_name(name: str | None, whatsapp_jid: str, phone: str | None) 
     return cleaned
 
 
+def _lid_key(lid: str | None) -> str | None:
+    """Comparable form of a WhatsApp LID JID, or None if it is not a LID.
+
+    Device suffixes (`123:4@lid`) are dropped so a stored value and a wire
+    value for the same account compare equal.
+    """
+    if not lid or not lid.endswith("@lid"):
+        return None
+    return lid.split("@")[0].split(":")[0] + "@lid"
+
+
+def _phone_taken_over(user: User, incoming_lid: str | None) -> bool:
+    """True when a phone-addressed row belongs to a DIFFERENT WhatsApp account.
+
+    WhatsApp derives the phone JID from the number, so when a carrier recycles a
+    number the new holder's messages arrive under the previous owner's JID. The
+    account identity (LID) is what tells them apart; an unknown LID on either
+    side means "cannot tell", never "different".
+    """
+    stored = _lid_key(user.whatsapp_lid)
+    incoming = _lid_key(incoming_lid)
+    return bool(stored and incoming and stored != incoming)
+
+
+def _release_phone_identity(db, user: User) -> None:
+    """Move a row off a phone JID that now belongs to someone else.
+
+    The row keeps its history, core memory and Telegram link (those belong to
+    the person, not the number) under its LID when one was recorded; without a
+    LID there is no identity left to reach it by, so it goes to an inert
+    `detached:<uuid>` JID. It must not keep the phone JID: Step 1 would hand the
+    new holder the previous owner's row. A fresh row is created for the new
+    account by the caller, with no link, API keys or opt-outs inherited.
+    """
+    target = _lid_key(user.whatsapp_lid)
+    if target and db.query(User).filter(User.whatsapp_jid == target, User.id != user.id).first():
+        # Another row already owns this LID (an older duplicate); keep both by
+        # parking this one out of reach instead of colliding on the unique index.
+        target = None
+    user.whatsapp_jid = target or f"detached:{user.id}"
+    user.phone = None
+    db.commit()
+    logger.warning(
+        "Recycled WhatsApp number: moved user %s off its phone JID (incoming account differs)",
+        user.id,
+    )
+
+
 def get_or_create_user(
     db,
     whatsapp_jid: str,
@@ -995,6 +1048,13 @@ def get_or_create_user(
     Telegram — that path is for collapsing WhatsApp JID/LID variants of the
     same person, not for cross-platform identity bridging (which goes through
     the explicit `/link` flow).
+
+    A WhatsApp phone JID is derived from the number, and numbers are recycled.
+    When the row found by phone JID (or by phone) holds a LID and the incoming
+    message carries a DIFFERENT one, the number now belongs to another account:
+    the old row is moved off the phone JID (`_release_phone_identity`) and a
+    fresh row is created, so the new holder inherits no history, core memory,
+    Telegram link, API key or opt-out.
     """
     is_telegram = is_telegram_jid(whatsapp_jid)
 
@@ -1012,15 +1072,26 @@ def get_or_create_user(
             user = db.query(User).filter(User.whatsapp_jid == whatsapp_jid).first()
     else:
         user = db.query(User).filter(User.whatsapp_jid == whatsapp_jid).first()
+        if user and _phone_taken_over(user, whatsapp_lid):
+            _release_phone_identity(db, user)
+            user = None
 
-    # Step 2: Check if this JID matches a known LID (WhatsApp only)
+    # Step 2: Check if this JID matches a known LID (WhatsApp only). The passed
+    # LID covers a phone-addressed chat (the client sends the sender's alternate
+    # LID), which also finds a row Step 1 just moved onto that LID.
     if not user and not is_telegram:
         user = db.query(User).filter(User.whatsapp_lid == whatsapp_jid).first()
+        incoming_key = _lid_key(whatsapp_lid)
+        if not user and incoming_key and incoming_key != whatsapp_jid:
+            user = db.query(User).filter(User.whatsapp_lid == incoming_key).first()
 
     # Step 3: Check if we know this phone number under a different JID
     # (WhatsApp variants only; Telegram uses /link to bridge identities).
     if not user and not is_telegram and phone:
         user = db.query(User).filter(User.phone == phone).first()
+        if user and _phone_taken_over(user, whatsapp_lid):
+            _release_phone_identity(db, user)
+            user = None
         if user and user.whatsapp_jid != whatsapp_jid:
             old_jid = user.whatsapp_jid
             # Preserve the old JID as LID if it was a LID, or store it if no LID exists

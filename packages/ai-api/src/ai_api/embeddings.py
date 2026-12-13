@@ -71,7 +71,9 @@ class EmbeddingService:
         text = text[: self.max_length]
 
         try:
-            response = self.client.models.embed_content(
+            # The async client: the sync `models.embed_content` blocks the event
+            # loop the whole shared worker runs on.
+            response = await self.client.aio.models.embed_content(
                 model=self.model,
                 contents=text,
                 config=self._config(task_type, title),
