@@ -423,7 +423,9 @@ async def chat_completions(
                 whatsapp_jid=user.whatsapp_jid,
                 message=text,
                 conversation_type="private",
-                client_id=WEB_CLIENT_ID,
+                # /v1 is not a chat client: ChatRequest.client_id is the chat-client
+                # Literal (schemas.py). The web surface is ChatTurn.surface="v1", and
+                # the job's own client_id="web" goes to enqueue_text_job below.
             ),
             db=db,
             redis=None,
