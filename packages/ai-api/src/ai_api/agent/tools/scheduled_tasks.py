@@ -275,13 +275,14 @@ async def manage_scheduled_tasks(
                     "action": action,
                     # Only create takes a kind; its default is what an omitted one means.
                     "kind": (kind or "reminder") if action == "create" else "",
-                    # Original casing: the digest folds case and whitespace, so a
-                    # repeat of the same task reworded still matches, and the
-                    # confirmed arguments replay with their capitalization.
-                    "schedule": schedule or "",
-                    "text": text or "",
+                    # Whitespace/case-insensitive: the model re-sending the same
+                    # task slightly reworded must not need a new code. The gate's
+                    # digest is exact; the normalization happens here, and a
+                    # fully reworded replay hint carries these normalized args.
+                    "schedule": " ".join((schedule or "").lower().split()),
+                    "text": " ".join((text or "").lower().split()),
                     "task_id": task_id,
-                    "group_name": (group_name or "").strip(),
+                    "group_name": (group_name or "").strip().lower(),
                 },
                 what + target,
                 force=True,
@@ -456,10 +457,9 @@ async def _change(
             else {
                 "action": action,
                 "task_id": ref,
-                # Original casing: the digest folds case and whitespace, like the
-                # confirmation above.
-                "schedule": schedule or "",
-                "text": text or "",
+                # Whitespace/case-insensitive, like the confirmation above.
+                "schedule": " ".join((schedule or "").lower().split()),
+                "text": " ".join((text or "").lower().split()),
             },
             t(
                 "group.summary.cancel_task" if action == "cancel" else "group.summary.change_task",

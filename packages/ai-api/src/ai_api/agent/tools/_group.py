@@ -91,8 +91,8 @@ _NEGATION_RE = re.compile(
     r")\b"
 )
 #: Smart punctuation (phone keyboards) writes apostrophes as U+2019 and
-#: friends; fold() keeps them, and the negation/contraction checks need the
-#: ASCII form, so they are mapped before matching.
+#: friends; NFKD (inside fold) turns U+00B4 into a space plus a combining
+#: accent that fold strips, so they are mapped to ASCII BEFORE fold().
 _APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "´": "'", "`": "'"})
 #: Any of these anywhere in the reply refuses it, even with the code ("cancelar 7802").
 _CANCEL_WORDS = {
@@ -202,6 +202,8 @@ def _confirming_token(token: str) -> bool:
 
     The fuzzy match needs length >= 5 and the same first letter, so unrelated
     words ("comprei", "conforme") stay out while "comfirma"/"cofirma" count.
+    Being one edit, an English near-twin also counts ("conform 7802"
+    confirms) — harmless: only the asking admin's own message can trigger it.
     """
     if len(token) < 5:
         return False
@@ -216,18 +218,26 @@ def _matches_confirmation(text: str, nonce: str, *, sender_name: str | None = No
     quero mudar isso 7802"), with one-edit typos ("Comfirma 7802") and
     stripped of the stored ``"Sender: "`` prefix, mentions, accents and
     smart apostrophes. Rejects a reply without the code as a standalone
-    4-digit run, one with a cancel/refuse word, and one with a negation
-    anywhere ("não confirmar 7802", "ok, não faça isso 7802", "I can't
-    confirm 7802" with a smart apostrophe).
+    4-digit run, one containing a question mark ("ok what is 7802?"), one
+    with a cancel/refuse word, and one with a negation anywhere ("não
+    confirmar 7802", "ok, não faça isso 7802", "I can't confirm 7802"
+    with a smart apostrophe).
     """
     if sender_name and text.startswith(f"{sender_name}:"):
         text = text[len(sender_name) + 1 :]
     text = _MENTION_ISOLATE.sub(" ", text)
     text = _MENTION_PLAIN.sub(" ", text)
-    # fold() keeps smart apostrophes (NFKD does not touch them); the negation
-    # regex needs the ASCII form, so map them here (phone keyboards).
-    cleaned = fold(text).translate(_APOSTROPHES)
+    # Map smart apostrophes to ASCII BEFORE fold(): NFKD (inside fold) turns
+    # U+00B4 into a space plus a combining accent that fold strips ("can´t"
+    # would become "can t"), and the negation regex needs the ASCII form
+    # (phone keyboards).
+    cleaned = fold(text.translate(_APOSTROPHES))
     if not re.search(rf"(?<!\d){re.escape(nonce)}(?!\d)", cleaned):
+        return False
+    # A question is not a confirmation: "ok what is 7802?" refuses (cheap
+    # hardening; the admin can send a clean confirmation). fold() maps a
+    # full-width "？" to "?", so it refuses too.
+    if "?" in cleaned:
         return False
     tokens = re.findall(r"[a-z]+", cleaned)
     if any(token in _CANCEL_WORDS for token in tokens):
