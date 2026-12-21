@@ -75,8 +75,18 @@ _CONFIRM_EXACT = {
 #: Spelled close enough to count despite a typo: one edit (insert, delete,
 #: substitute or an adjacent transposition) away from one of these.
 _CONFIRM_FUZZY = ("confirm", "confirma", "confirmo", "confirmar", "confirmado", "confirmed")
-#: A negation before the confirming word cancels it ("não confirmo 7802").
-_NEGATIONS = {"nao", "no", "not", "don", "dont", "never", "nunca", "nope"}
+#: A negation anywhere in the reply refuses it, even after the confirming
+#: word ("ok, não faça isso 7802"): the code alone is not enough. Matched on
+#: the folded text (accents stripped, apostrophes kept), so contractions are
+#: covered ("can't" tokenizes to "can"+"t"). Bare "can" is deliberately NOT
+#: a negation: "I can confirm 7802" is affirmative.
+_NEGATION_RE = re.compile(
+    r"\b("
+    r"nao|no|not|never|nunca|nope|sem|nem|jamais|negativo|"
+    r"cannot|can't|cant|won't|wont|wouldn't|wouldnt|don't|dont|doesn't|doesnt|"
+    r"didn't|didnt|shouldn't|shouldnt|couldn't|couldnt|isn't|isnt|aren't|arent"
+    r")\b"
+)
 #: Any of these anywhere in the reply refuses it, even with the code ("cancelar 7802").
 _CANCEL_WORDS = {
     "cancel",
@@ -87,9 +97,13 @@ _CANCEL_WORDS = {
     "abortar",
     "recuso",
     "recusar",
+    "desisto",
     "parar",
     "pare",
+    "espera",
     "stop",
+    "deny",
+    "reject",
 }
 #: WhatsApp wraps mentioned display names in directionality isolates;
 #: Telegram mentions are plain ``@name``.
@@ -195,8 +209,8 @@ def _matches_confirmation(text: str, nonce: str, *, sender_name: str | None = No
     quero mudar isso 7802"), with one-edit typos ("Comfirma 7802") and
     stripped of the stored ``"Sender: "`` prefix, mentions and accents.
     Rejects a reply without the code as a standalone 4-digit run, one with
-    a cancel/refuse word, and one negating the confirmation ("não confirmar
-    7802").
+    a cancel/refuse word, and one with a negation anywhere ("não confirmar
+    7802", "ok, não faça isso 7802").
     """
     if sender_name and text.startswith(f"{sender_name}:"):
         text = text[len(sender_name) + 1 :]
@@ -208,29 +222,31 @@ def _matches_confirmation(text: str, nonce: str, *, sender_name: str | None = No
     tokens = re.findall(r"[a-z]+", cleaned)
     if any(token in _CANCEL_WORDS for token in tokens):
         return False
+    # A negation anywhere refuses it, even after the confirming word: when
+    # in doubt, refuse (the admin can send a clean confirmation).
+    if _NEGATION_RE.search(cleaned):
+        return False
     # The code alone, no words: "#7802." counts too.
     if re.sub(r"[^\w]", "", cleaned) == nonce:
         return True
     keyword = fold(t("confirm.word", nonce="")).split()
     exact = _CONFIRM_EXACT | ({keyword[0]} if keyword else set())
-    index = next(
-        (i for i, token in enumerate(tokens) if token in exact or _confirming_token(token)),
-        None,
-    )
-    if index is None:
-        return False
-    return not any(token in _NEGATIONS for token in tokens[:index])
+    return any(token in exact or _confirming_token(token) for token in tokens)
 
 
 def _normalize_for_digest(value):
-    """Fold every string in ``value`` (case, accents, whitespace), recursively.
+    """Lower-case every string in ``value`` and collapse whitespace, recursively.
 
     The digest must match a repeat of the same call reworded only in case or
     spacing (the model rewrites prose between turns), while the stored
-    arguments keep their original case for the replay hint.
+    arguments keep their original case for the replay hint. Accents are NOT
+    stripped (``fold`` would): identifiers such as ``group_name`` are matched
+    case-insensitively but accent-sensitively by ``match_shared_group``, so an
+    accent-folding digest would let "Sao Paulo" match a confirmed "São Paulo"
+    and schedule into a different group the admin never confirmed.
     """
     if isinstance(value, str):
-        return fold(value)
+        return re.sub(r"\s+", " ", value.lower()).strip()
     if isinstance(value, dict):
         return {key: _normalize_for_digest(item) for key, item in value.items()}
     if isinstance(value, list):

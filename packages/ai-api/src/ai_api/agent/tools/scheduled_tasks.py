@@ -227,10 +227,13 @@ async def manage_scheduled_tasks(
     try:
         if action == "list":
             tasks = list_tasks(deps.db, deps.user_id)
-            lines = [describe_task(t) for t in tasks]
+            # Loop var is `task`, NOT `t`: `t` is the locale function this
+            # module imports, and a `for t in ...` anywhere in the function
+            # would make it a local and shadow the import (UnboundLocalError).
+            lines = [describe_task(task) for task in tasks]
             if not in_group:
-                for t in list_tasks_created_from(deps.db, deps.user_id):
-                    lines.append(f"[in {_group_name(deps.db, t.user_id)}] {describe_task(t)}")
+                for task in list_tasks_created_from(deps.db, deps.user_id):
+                    lines.append(f"[in {_group_name(deps.db, task.user_id)}] {describe_task(task)}")
             if not lines:
                 return "There are no active scheduled tasks in this chat."
             return "Active scheduled tasks:\n" + "\n".join(lines)
