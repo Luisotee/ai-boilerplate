@@ -9,6 +9,7 @@ from __future__ import annotations
 from sqlalchemy.orm import Session
 
 from ..database import ScheduledSend, ScheduledSendOptOut, User
+from ..locale import t
 from ..logger import logger
 
 
@@ -87,11 +88,13 @@ def describe_subscriptions(db: Session, user: User) -> str:
     if not sends:
         return ""
     stopped = opted_out_numbers(db, user)
-    lines = ["Scheduled messages:"]
+    lines = [t("broadcast.sends_header")]
     for send in sends:
-        state = "off" if send.number in stopped else "on"
+        state = t(
+            "broadcast.send_state_off" if send.number in stopped else "broadcast.send_state_on"
+        )
         lines.append(f"- {send.number}: {send.name} ({state})")
-    lines.append("Send /broadcast off <number> or /broadcast on <number> for just one of them.")
+    lines.append(t("broadcast.sends_hint"))
     return "\n".join(lines)
 
 

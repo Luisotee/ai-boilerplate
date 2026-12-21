@@ -245,7 +245,7 @@ def handle_clean_command(
     level = level.strip().lower()
     valid_levels = {"messages", "data", "all"}
     if level not in valid_levels:
-        return f"Invalid clean level '{level}'. Use 'messages', 'data', or 'all'."
+        return t("clean.invalid_level", level=level)
 
     message_count = (
         db.query(ConversationMessage)

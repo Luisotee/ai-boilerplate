@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from sqlalchemy.orm import Session
 
 from ..database import User, is_group_jid, is_telegram_jid
+from ..locale import t
 from ..logger import logger
 from ..scheduled_sends.opt_out import move_opt_outs
 from .api_keys import move_api_keys
@@ -130,7 +131,7 @@ def try_autolink(
         return AutolinkResult(
             success=False,
             error=ERROR_GROUP_JID,
-            message="Account linking only works in a private chat.",
+            message=t("link.private_only"),
         )
 
     # (1) A pre-link Telegram orphan stores its tg: JID in whatsapp_jid and has
@@ -141,20 +142,18 @@ def try_autolink(
             return AutolinkResult(
                 success=False,
                 error=ERROR_ALREADY_LINKED,
-                message=(
-                    "Your accounts are already linked. Send `/unlink` to link a different one."
-                ),
+                message=t("linkphone.already_linked"),
             )
         return AutolinkResult(
             success=False,
             error=ERROR_NOT_TELEGRAM,
-            message="Linking by phone number is only available on Telegram.",
+            message=t("linkphone.telegram_only"),
         )
     if telegram_user.telegram_jid:
         return AutolinkResult(
             success=False,
             error=ERROR_ALREADY_LINKED,
-            message="Your accounts are already linked. Send `/unlink` to link a different one.",
+            message=t("linkphone.already_linked"),
         )
 
     # (2)+(3) The contact must be verifiably the sender's own.
@@ -166,7 +165,7 @@ def try_autolink(
         return AutolinkResult(
             success=False,
             error=ERROR_UNVERIFIED_CONTACT,
-            message="That contact isn't you. Tap the button to share your own phone number.",
+            message=t("linkphone.not_you"),
         )
 
     # (4)
@@ -175,7 +174,7 @@ def try_autolink(
         return AutolinkResult(
             success=False,
             error=ERROR_BAD_PHONE,
-            message="I couldn't read that phone number. You can link manually with `/link`.",
+            message=t("linkphone.bad_phone"),
         )
 
     # (5) Private WhatsApp rows only — a `tg:` row (or a group) sharing the
@@ -192,10 +191,7 @@ def try_autolink(
         return AutolinkResult(
             success=False,
             error=ERROR_NO_MATCH,
-            message=(
-                "I couldn't find a WhatsApp account with that number. If you use a "
-                "different number there, link with `/link` instead."
-            ),
+            message=t("linkphone.no_match"),
         )
     if len(candidates) > 1:
         # Should be impossible (phone is effectively per person), but merging
@@ -205,10 +201,7 @@ def try_autolink(
         return AutolinkResult(
             success=False,
             error=ERROR_AMBIGUOUS,
-            message=(
-                "More than one account uses that number. To be safe, please link "
-                "manually with `/link`."
-            ),
+            message=t("linkphone.ambiguous"),
         )
 
     whatsapp_user = candidates[0]
@@ -218,10 +211,7 @@ def try_autolink(
         return AutolinkResult(
             success=False,
             error=ERROR_ALREADY_LINKED,
-            message=(
-                "That WhatsApp account is already linked to another Telegram account. "
-                "Send `/unlink` there first."
-            ),
+            message=t("linkphone.already_linked_other"),
         )
 
     telegram_jid_value = telegram_user.whatsapp_jid
@@ -257,7 +247,7 @@ def try_autolink(
         return AutolinkResult(
             success=False,
             error=ERROR_MERGE_FAILED,
-            message="Sorry, linking failed due to a database error. Please try again.",
+            message=t("link.failed"),
         )
 
     logger.info(
@@ -265,17 +255,10 @@ def try_autolink(
         f"telegram={telegram_jid_value} (kept row={whatsapp_user.id}, "
         f"discarded {discarded} Telegram messages)"
     )
-    note = (
-        f"\n\nYour {discarded} earlier message(s) here on Telegram were discarded."
-        if discarded
-        else ""
-    )
+    note = t("linkphone.discarded", count=discarded) if discarded else ""
     return AutolinkResult(
         success=True,
-        message=(
-            "Linked successfully. Your WhatsApp and Telegram conversations now "
-            f"share the same memory.{note}"
-        ),
+        message=t("link.success") + note,
         discarded_messages=discarded,
         kept_user_id=str(whatsapp_user.id),
     )

@@ -319,9 +319,7 @@ async def link_phone(
     # would happily resolve — or create — a row for the group.
     if is_group_jid(link_request.whatsapp_jid):
         logger.warning(f"Blocked link-phone for a group JID: {link_request.whatsapp_jid}")
-        return CommandResponse(
-            is_command=True, response="Account linking only works in a private chat."
-        )
+        return CommandResponse(is_command=True, response=t("link.private_only"))
 
     if not _is_whitelisted(link_request.whatsapp_jid):
         logger.warning(f"Blocked non-whitelisted link-phone: {link_request.whatsapp_jid}")

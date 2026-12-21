@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from pydantic_ai import RunContext
 
 from ...database import get_or_create_core_memory
+from ...locale import t
 from ...logger import logger
 from ...runtime_config import runtime_config
 from ..core import AgentDeps, agent
@@ -193,9 +194,7 @@ async def memory(ctx: RunContext[AgentDeps], operations: list[MemoryOperation]) 
         ):
             destructive = is_destructive_rewrite(baseline, content)
         if destructive:
-            refusal = group_admin_refusal(
-                ctx.deps, "remove most of this group's memory", "/memories clear"
-            )
+            refusal = group_admin_refusal(ctx.deps, t("group.what.memory_wipe"), "/memories clear")
             if refusal:
                 return refusal
             # Then the admin's own next message must confirm it (no-op outside groups).
@@ -205,7 +204,7 @@ async def memory(ctx: RunContext[AgentDeps], operations: list[MemoryOperation]) 
                 # The resulting document, not the operations: the model re-sending
                 # the same edit worded differently must not need a new code.
                 {"content": content},
-                "remove most of this group's memory",
+                t("group.what.memory_wipe"),
             )
             if pending:
                 return pending

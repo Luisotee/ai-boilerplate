@@ -158,6 +158,12 @@ _STRINGS: dict[str, dict[str, str]] = {
         "broadcast.send_on_note": (
             " Announcements are off overall: send /broadcast on to receive them."
         ),
+        "broadcast.sends_header": "Scheduled messages:",
+        "broadcast.send_state_on": "on",
+        "broadcast.send_state_off": "off",
+        "broadcast.sends_hint": (
+            "Send /broadcast off <number> or /broadcast on <number> for just one of them."
+        ),
         # -- command dispatch ---------------------------------------------
         "admin.refusal": "Only group administrators can use this command.",
         "cmd.not_admin": "Only group administrators can use this command.",
@@ -169,6 +175,43 @@ _STRINGS: dict[str, dict[str, str]] = {
         "group.admin_refusal": (
             "Only a group admin can {what}. An admin can ask me, or send {command}."
         ),
+        "group.admin_refusal_no_cmd": "Only a group admin can {what}. An admin can ask me.",
+        "group.confirm_notice_group": (
+            "⚠️ Confirmation needed: to {summary}, a group admin must reply {words}"
+        ),
+        "group.confirm_notice_private": (
+            "⚠️ Confirmation needed: to {summary}, reply here with {words}"
+        ),
+        "group.confirm_failed": (
+            "I couldn't set up the confirmation for that, so I didn't do it. Please try again."
+        ),
+        "group.what.read_settings": "read this group's settings",
+        "group.what.voice_settings": "change this group's voice settings",
+        "group.what.transcription_settings": "change this group's transcription settings",
+        "group.what.announcements": "turn announcements on or off for this group",
+        "group.what.scheduled_messages": "turn scheduled messages on or off for this group",
+        "group.what.clean_data": "delete this group's data",
+        "group.what.clean_messages": "delete this group's conversation history",
+        "group.what.clean_data_level": "delete this group's history and documents",
+        "group.what.clean_all": (
+            "delete everything about this group (history, documents, notes, settings)"
+        ),
+        "group.what.memory_wipe": "remove most of this group's memory",
+        "group.what.manage_tasks": "schedule or cancel messages for this group",
+        "group.summary.announcements_on": "turn announcements on for this group",
+        "group.summary.announcements_off": "turn announcements off for this group",
+        "group.summary.send_on": "turn scheduled message {number} on for this group",
+        "group.summary.send_off": "turn scheduled message {number} off for this group",
+        "group.summary.cancel_task": "cancel scheduled task {task_id}",
+        "group.summary.change_task": "change scheduled task {task_id}",
+        "group.summary.update_task": (
+            "change scheduled task {task_id} (schedule: {schedule}, text: {text})"
+        ),
+        "group.summary.create_task": "schedule {kind} ({schedule}): {text}",
+        "group.kind.reminder": "a reminder",
+        "group.kind.agent": "an agent task",
+        "group.target.this_group": " for this group",
+        "group.target.named_group": ' for the group "{group_name}"',
         "group.sender_unknown": (
             "I can't tell who is asking, so I won't do that. Please try again."
         ),
@@ -228,6 +271,27 @@ _STRINGS: dict[str, dict[str, str]] = {
             "Note: any prior conversation history on the other platform will be discarded."
         ),
         "link.code": "Your link code is `{code}`.\n\n{where}, send `/link {code}` within 10 minutes.\n\n{note}",
+        # -- phone auto-link (linkphone) --------------------------------
+        "linkphone.already_linked": (
+            "Your accounts are already linked. Send `/unlink` to link a different one."
+        ),
+        "linkphone.telegram_only": "Linking by phone number is only available on Telegram.",
+        "linkphone.not_you": "That contact isn't you. Tap the button to share your own phone number.",
+        "linkphone.bad_phone": "I couldn't read that phone number. You can link manually with `/link`.",
+        "linkphone.no_match": (
+            "I couldn't find a WhatsApp account with that number. If you use a "
+            "different number there, link with `/link` instead."
+        ),
+        "linkphone.ambiguous": (
+            "More than one account uses that number. To be safe, please link manually with `/link`."
+        ),
+        "linkphone.already_linked_other": (
+            "That WhatsApp account is already linked to another Telegram account. "
+            "Send `/unlink` there first."
+        ),
+        "linkphone.discarded": (
+            "\n\nYour {count} earlier message(s) here on Telegram were discarded."
+        ),
         # -- errors / notices ---------------------------------------------
         "error.generic": (
             "Sorry, something went wrong while processing your message. Please try again."
@@ -259,6 +323,11 @@ _STRINGS: dict[str, dict[str, str]] = {
         ),
         "document.pdf_in_flight": (
             "A PDF from this chat is still being processed. Send this one once it finishes."
+        ),
+        "pdf.scanned_notice": (
+            "I couldn't read the PDF '{filename}': it looks like a scanned document "
+            "with no selectable text. If you can, send a version with text (not "
+            "scanned) or a shorter excerpt."
         ),
         "notice.expired": "Sorry, I couldn't answer your message in time. Please send it again.",
         "location.marker": "[Location: {latitude}, {longitude}]",
@@ -420,6 +489,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         # -- agent tools ---------------------------------------------------
         "tool.whatsapp.private_only": "This tool only works in a private chat.",
         "tool.whatsapp.not_found": "I couldn't find that WhatsApp contact.",
+        "group_context.attribution": "📩 {label} asked me to send this message:",
         "tool.settings.send_toggle": (
             "Pass enabled=false to stop scheduled message {number} or enabled=true to restart it."
         ),
@@ -626,6 +696,12 @@ _STRINGS: dict[str, dict[str, str]] = {
         "broadcast.send_on_note": (
             " Os avisos estão desligados no geral; envie /broadcast on para recebê-los."
         ),
+        "broadcast.sends_header": "Mensagens programadas:",
+        "broadcast.send_state_on": "ativo",
+        "broadcast.send_state_off": "inativo",
+        "broadcast.sends_hint": (
+            "Envie /broadcast off <número> ou /broadcast on <número> para só um deles."
+        ),
         # -- command dispatch ---------------------------------------------
         "admin.refusal": "Apenas administradores do grupo podem usar este comando.",
         "cmd.not_admin": "Apenas administradores do grupo podem usar este comando.",
@@ -637,6 +713,46 @@ _STRINGS: dict[str, dict[str, str]] = {
             "Só um administrador do grupo pode {what}. Um administrador pode "
             "me pedir, ou enviar {command}."
         ),
+        "group.admin_refusal_no_cmd": (
+            "Só um administrador do grupo pode {what}. Um administrador pode me pedir."
+        ),
+        "group.confirm_notice_group": (
+            "⚠️ Confirmação necessária: para {summary}, um administrador do grupo "
+            "deve responder {words}"
+        ),
+        "group.confirm_notice_private": (
+            "⚠️ Confirmação necessária: para {summary}, responda aqui com {words}"
+        ),
+        "group.confirm_failed": (
+            "Não consegui preparar a confirmação disso, então não fiz. Tente novamente."
+        ),
+        "group.what.read_settings": "ler as configurações deste grupo",
+        "group.what.voice_settings": "alterar as configurações de voz deste grupo",
+        "group.what.transcription_settings": "alterar as configurações de transcrição deste grupo",
+        "group.what.announcements": "ativar ou desativar os avisos deste grupo",
+        "group.what.scheduled_messages": "ativar ou desativar os avisos programados deste grupo",
+        "group.what.clean_data": "apagar os dados deste grupo",
+        "group.what.clean_messages": "apagar o histórico de conversa deste grupo",
+        "group.what.clean_data_level": "apagar o histórico e os documentos deste grupo",
+        "group.what.clean_all": (
+            "apagar tudo sobre este grupo (histórico, documentos, notas, configurações)"
+        ),
+        "group.what.memory_wipe": "remover a maior parte da memória deste grupo",
+        "group.what.manage_tasks": "agendar ou cancelar mensagens deste grupo",
+        "group.summary.announcements_on": "ativar os avisos deste grupo",
+        "group.summary.announcements_off": "desativar os avisos deste grupo",
+        "group.summary.send_on": "ativar o envio programado {number} para este grupo",
+        "group.summary.send_off": "desativar o envio programado {number} para este grupo",
+        "group.summary.cancel_task": "cancelar a tarefa agendada {task_id}",
+        "group.summary.change_task": "alterar a tarefa agendada {task_id}",
+        "group.summary.update_task": (
+            "alterar a tarefa agendada {task_id} (horário: {schedule}, texto: {text})"
+        ),
+        "group.summary.create_task": "agendar {kind} ({schedule}): {text}",
+        "group.kind.reminder": "um lembrete",
+        "group.kind.agent": "uma tarefa automatizada",
+        "group.target.this_group": " para este grupo",
+        "group.target.named_group": ' para o grupo "{group_name}"',
         "group.sender_unknown": (
             "Não consigo saber quem está pedindo, então não vou fazer isso. Tente de novo."
         ),
@@ -711,6 +827,34 @@ _STRINGS: dict[str, dict[str, str]] = {
             "Seu código de vinculação é `{code}`.\n\n{where}, envie `/link {code}` em até "
             "10 minutos.\n\n{note}"
         ),
+        # -- phone auto-link (linkphone) --------------------------------
+        "linkphone.already_linked": (
+            "Suas contas já estão vinculadas. Envie `/unlink` para vincular outra."
+        ),
+        "linkphone.telegram_only": (
+            "A vinculação por número de telefone só está disponível no Telegram."
+        ),
+        "linkphone.not_you": (
+            "Esse contato não é você. Toque no botão para compartilhar seu próprio "
+            "número de telefone."
+        ),
+        "linkphone.bad_phone": (
+            "Não consegui ler esse número de telefone. Você pode vincular manualmente com `/link`."
+        ),
+        "linkphone.no_match": (
+            "Não encontrei nenhuma conta do WhatsApp com esse número. Se você usa "
+            "outro número lá, vincule com `/link`."
+        ),
+        "linkphone.ambiguous": (
+            "Mais de uma conta usa esse número. Para segurança, vincule manualmente com `/link`."
+        ),
+        "linkphone.already_linked_other": (
+            "Essa conta do WhatsApp já está vinculada a outra conta do Telegram. "
+            "Envie `/unlink` nela primeiro."
+        ),
+        "linkphone.discarded": (
+            "\n\nSuas {count} mensagens anteriores aqui no Telegram foram descartadas."
+        ),
         # -- errors / notices ---------------------------------------------
         "error.generic": ("Desculpe, algo deu errado ao processar sua mensagem. Tente novamente."),
         "error.document_failed": (
@@ -742,6 +886,11 @@ _STRINGS: dict[str, dict[str, str]] = {
         ),
         "document.pdf_in_flight": (
             "Um PDF deste chat ainda está sendo processado. Envie este quando ele terminar."
+        ),
+        "pdf.scanned_notice": (
+            "Não consegui ler o PDF '{filename}': parece um documento digitalizado, "
+            "sem texto selecionável. Se puder, envie uma versão com texto (não "
+            "digitalizada) ou um trecho mais curto."
         ),
         "notice.expired": (
             "Desculpe, não consegui responder sua mensagem a tempo. Envie-a novamente."
@@ -915,6 +1064,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         # -- agent tools ---------------------------------------------------
         "tool.whatsapp.private_only": "Esta ferramenta só funciona em conversa privada.",
         "tool.whatsapp.not_found": "Não encontrei esse contato do WhatsApp.",
+        "group_context.attribution": "📩 {label} pediu para eu enviar esta mensagem:",
         "tool.settings.send_toggle": (
             "Passe enabled=false para parar a mensagem agendada {number} ou enabled=true para "
             "reiniciá-la."

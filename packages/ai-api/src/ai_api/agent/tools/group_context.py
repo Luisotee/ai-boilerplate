@@ -27,6 +27,7 @@ from pydantic_ai.tools import ToolDefinition
 
 from ...database import User, get_conversation_messages, is_group_jid
 from ...formatting import markdown_to_whatsapp
+from ...locale import t
 from ...logger import logger
 from ...rag.conversation import (
     format_conversation_results,
@@ -330,7 +331,7 @@ async def send_group_message(
             )
 
         body = markdown_to_whatsapp(message)
-        text = f"📩 {label} asked me to send this message:\n\n{body}"
+        text = t("group_context.attribution", label=label) + "\n\n" + body
 
         result = await deps.whatsapp_client.send_text(phone_number=match.group_jid, text=text)
         logger.info(f"send_group_message: sent to '{match.subject}' (ID: {result.message_id})")

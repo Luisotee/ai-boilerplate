@@ -83,7 +83,7 @@ async def settings(
 async def _show(deps: AgentDeps) -> str:
     # Same gate as /settings (admin_only): group TTS/STT/broadcast state is not
     # for every member to read through the agent.
-    refusal = group_admin_refusal(deps, "read this group's settings", "/settings")
+    refusal = group_admin_refusal(deps, t("group.what.read_settings"), "/settings")
     if refusal:
         return refusal
     try:
@@ -96,7 +96,7 @@ async def _show(deps: AgentDeps) -> str:
 
 
 async def _update_tts(deps: AgentDeps, enabled: bool | None, language: str | None) -> str:
-    refusal = group_admin_refusal(deps, "change this group's voice settings", "/tts")
+    refusal = group_admin_refusal(deps, t("group.what.voice_settings"), "/tts")
     if refusal:
         return refusal
 
@@ -138,7 +138,7 @@ async def _update_stt(deps: AgentDeps, language: str | None) -> str:
     if language is None:
         codes = ", ".join(sorted(SUPPORTED_LANGUAGES))
         return t("tool.settings.stt_always", codes=codes)
-    refusal = group_admin_refusal(deps, "change this group's transcription settings", "/stt")
+    refusal = group_admin_refusal(deps, t("group.what.transcription_settings"), "/stt")
     if refusal:
         return refusal
 
@@ -173,9 +173,7 @@ async def _set_announcements(deps: AgentDeps, subscribed: bool) -> str:
         # A web-only/terminal row has no chat route: broadcasts never reach it.
         return t("tool.settings.announcements_app")
     try:
-        refusal = group_admin_refusal(
-            deps, "turn announcements on or off for this group", "/broadcast off"
-        )
+        refusal = group_admin_refusal(deps, t("group.what.announcements"), "/broadcast off")
         if refusal:
             return refusal
         # In a group the admin's own next message must confirm (no-op elsewhere).
@@ -183,7 +181,11 @@ async def _set_announcements(deps: AgentDeps, subscribed: bool) -> str:
             deps,
             "settings.announcements",
             {"enabled": subscribed},
-            f"turn announcements {'on' if subscribed else 'off'} for this group",
+            t(
+                "group.summary.announcements_on"
+                if subscribed
+                else "group.summary.announcements_off"
+            ),
         )
         if pending:
             return pending
@@ -217,7 +219,7 @@ async def _set_send_announcements(deps: AgentDeps, number: int, subscribed: bool
         return t("tool.settings.announcements_app")
     try:
         refusal = group_admin_refusal(
-            deps, "turn scheduled messages on or off for this group", f"/broadcast off {number}"
+            deps, t("group.what.scheduled_messages"), f"/broadcast off {number}"
         )
         if refusal:
             return refusal
@@ -225,7 +227,7 @@ async def _set_send_announcements(deps: AgentDeps, number: int, subscribed: bool
             deps,
             "settings.send_announcements",
             {"number": number, "enabled": subscribed},
-            f"turn scheduled message {number} {'on' if subscribed else 'off'} for this group",
+            t("group.summary.send_on" if subscribed else "group.summary.send_off", number=number),
         )
         if pending:
             return pending
@@ -275,14 +277,14 @@ async def clean_user_data(
     logger.info(f"🧹 TOOL CALLED: clean_user_data level={level} user={ctx.deps.user_id}")
 
     # Same rule as the /clean command: wiping a group's transcript is admin-only.
-    refusal = group_admin_refusal(ctx.deps, "delete this group's data", "/clean")
+    refusal = group_admin_refusal(ctx.deps, t("group.what.clean_data"), "/clean")
     if refusal:
         return refusal
     # In a group, only after the admin's own next message confirms it in code.
     what = {
-        "messages": "delete this group's conversation history",
-        "data": "delete this group's history and documents",
-        "all": "delete everything about this group (history, documents, notes, settings)",
+        "messages": t("group.what.clean_messages"),
+        "data": t("group.what.clean_data_level"),
+        "all": t("group.what.clean_all"),
     }[level]
     pending = await group_action_gate(ctx.deps, "clean_user_data", {"level": level}, what)
     if pending:
