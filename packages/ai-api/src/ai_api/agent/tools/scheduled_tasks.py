@@ -27,6 +27,7 @@ from ...database import (
     get_or_create_user,
     is_group_jid,
 )
+from ...locale import t
 from ...logger import logger
 from ...runtime_config import runtime_config
 from ...services.schedule import format_local
@@ -234,24 +235,36 @@ async def manage_scheduled_tasks(
                 return "There are no active scheduled tasks in this chat."
             return "Active scheduled tasks:\n" + "\n".join(lines)
 
-        if group_admin_refusal(deps, "manage scheduled tasks", ""):
-            return (
-                "Only a group admin can schedule or cancel messages for this group. "
-                "An admin can ask me."
-            )
+        refusal = group_admin_refusal(deps, t("group.what.manage_tasks"), "")
+        if refusal:
+            return refusal
 
         # Scheduling into, changing or cancelling in a group: the admin's own next
         # message must confirm (in a group, or from private with group_name).
         if action in ("create", "update", "cancel") and (in_group or group_name is not None):
             if action == "cancel":
-                what = f"cancel scheduled task {task_id}"
+                what = t("group.summary.cancel_task", task_id=task_id)
             elif action == "update":
-                what = (
-                    f"change scheduled task {task_id} (schedule: {schedule!r}, "
-                    f"text: {(text or '')[:200]!r})"
+                what = t(
+                    "group.summary.update_task",
+                    task_id=task_id,
+                    schedule=schedule or "",
+                    text=(text or "")[:200],
                 )
             else:
-                what = f"schedule a {kind or 'reminder'} ({schedule}): {(text or '')[:200]!r}"
+                what = t(
+                    "group.summary.create_task",
+                    kind=t(f"group.kind.{kind or 'reminder'}"),
+                    schedule=schedule or "",
+                    text=(text or "")[:200],
+                )
+            # From a private chat the confirmation names the target group; in the
+            # group itself it is "this group".
+            target = (
+                t("group.target.named_group", group_name=group_name)
+                if group_name is not None
+                else t("group.target.this_group")
+            )
             pending = await group_action_gate(
                 deps,
                 "manage_scheduled_tasks",
@@ -259,14 +272,15 @@ async def manage_scheduled_tasks(
                     "action": action,
                     # Only create takes a kind; its default is what an omitted one means.
                     "kind": (kind or "reminder") if action == "create" else "",
-                    # Whitespace/case-insensitive: the model re-sending the same
-                    # task slightly reworded must not need a new code.
-                    "schedule": " ".join((schedule or "").lower().split()),
-                    "text": " ".join((text or "").lower().split()),
+                    # Original casing: the digest folds case and whitespace, so a
+                    # repeat of the same task reworded still matches, and the
+                    # confirmed arguments replay with their capitalization.
+                    "schedule": schedule or "",
+                    "text": text or "",
                     "task_id": task_id,
-                    "group_name": (group_name or "").strip().lower(),
+                    "group_name": (group_name or "").strip(),
                 },
-                f"{what} for this group",
+                what + target,
                 force=True,
             )
             if pending:
@@ -439,12 +453,16 @@ async def _change(
             else {
                 "action": action,
                 "task_id": ref,
-                # Whitespace/case-insensitive, like the confirmation above.
-                "schedule": " ".join((schedule or "").lower().split()),
-                "text": " ".join((text or "").lower().split()),
+                # Original casing: the digest folds case and whitespace, like the
+                # confirmation above.
+                "schedule": schedule or "",
+                "text": text or "",
             },
-            f"{'cancel' if action == 'cancel' else 'change'} scheduled task "
-            f'{short_id(task)} for the group "{_group_name(deps.db, task.user_id)}"',
+            t(
+                "group.summary.cancel_task" if action == "cancel" else "group.summary.change_task",
+                task_id=short_id(task),
+            )
+            + t("group.target.named_group", group_name=_group_name(deps.db, task.user_id)),
             force=True,
         )
         if pending:

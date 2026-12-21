@@ -92,6 +92,11 @@ class AgentDeps:
     #: (tool_trace.extract_tool_trace) and saved with the reply as
     #: conversation_messages.tool_calls. None: no tools, or switched off.
     tool_trace: list[dict] | None = None
+    #: `group_action_gate` replay budget: how many times this run was told to
+    #: re-call a tool the admin already confirmed, with the exact arguments
+    #: behind the confirmed code (keyed by the pending nonce). Bounded so a
+    #: model that keeps rewording cannot loop into the request limit.
+    _confirm_replays: dict[str, int] = field(default_factory=dict)
     #: Free-form slot for a plugin's own run state (e.g. the curupira fire maps
     #: attached to this turn). Core never reads it; a plugin keys its own entry.
     ext: dict[str, Any] = field(default_factory=dict)

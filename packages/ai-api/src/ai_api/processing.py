@@ -23,18 +23,13 @@ from .config import settings
 from .database import SessionLocal
 from .embeddings import EMBED_BATCH_SIZE, create_embedding_service
 from .kb_models import KB_EMBEDDING_FORMAT, KnowledgeBaseChunk, KnowledgeBaseDocument
+from .locale import t
 from .logger import logger
 from .pdf_standin import NoTextLayerError, StandinError, extract_text_pages, pdf_page_count
 from .runtime_config import runtime_config
 
 # (page_number, markdown_text) — the intermediate representation both parsers emit.
 PageContent = tuple[int, str]
-
-
-SCANNED_PDF_NOTICE = (
-    "I couldn't read the PDF '{filename}': it looks like a scanned document with no "
-    "selectable text. If you can, send a version with text (not scanned) or a shorter excerpt."
-)
 
 
 class ScannedPDFError(Exception):
@@ -44,7 +39,7 @@ class ScannedPDFError(Exception):
 
     def __init__(self, filename: str | None = None):
         super().__init__("PDF has no selectable text (scanned document)")
-        self.notice = SCANNED_PDF_NOTICE.format(filename=filename or "PDF")
+        self.notice = t("pdf.scanned_notice", filename=filename or "PDF")
 
 
 # Regex for markdown headings (ATX style): `# Heading`, `## Subheading`, etc.
