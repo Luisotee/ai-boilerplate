@@ -77,16 +77,23 @@ _CONFIRM_EXACT = {
 _CONFIRM_FUZZY = ("confirm", "confirma", "confirmo", "confirmar", "confirmado", "confirmed")
 #: A negation anywhere in the reply refuses it, even after the confirming
 #: word ("ok, não faça isso 7802"): the code alone is not enough. Matched on
-#: the folded text (accents stripped, apostrophes kept), so contractions are
-#: covered ("can't" tokenizes to "can"+"t"). Bare "can" is deliberately NOT
-#: a negation: "I can confirm 7802" is affirmative.
+#: the folded text with smart apostrophes mapped to ASCII, so contractions
+#: ("can't", "don't") are covered. Bare "can" is deliberately NOT a negation:
+#: "I can confirm 7802" is affirmative. Portuguese "no"/"sem"/"nem" are
+#: deliberately NOT in the list: they are ordinary prepositions
+#: ("pode mudar no domingo", "sem problemas") and refusing them would mint a
+#: new code on an ordinary confirmation — the loop this gate exists to end.
 _NEGATION_RE = re.compile(
     r"\b("
-    r"nao|no|not|never|nunca|nope|sem|nem|jamais|negativo|"
+    r"nao|not|never|nunca|nope|jamais|negativo|"
     r"cannot|can't|cant|won't|wont|wouldn't|wouldnt|don't|dont|doesn't|doesnt|"
     r"didn't|didnt|shouldn't|shouldnt|couldn't|couldnt|isn't|isnt|aren't|arent"
     r")\b"
 )
+#: Smart punctuation (phone keyboards) writes apostrophes as U+2019 and
+#: friends; fold() keeps them, and the negation/contraction checks need the
+#: ASCII form, so they are mapped before matching.
+_APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "´": "'", "`": "'"})
 #: Any of these anywhere in the reply refuses it, even with the code ("cancelar 7802").
 _CANCEL_WORDS = {
     "cancel",
@@ -207,16 +214,19 @@ def _matches_confirmation(text: str, nonce: str, *, sender_name: str | None = No
     Accepts how a person writes it: the code alone, the code with a
     confirming word in either locale, around it ("sim 7802", "Confirmo que
     quero mudar isso 7802"), with one-edit typos ("Comfirma 7802") and
-    stripped of the stored ``"Sender: "`` prefix, mentions and accents.
-    Rejects a reply without the code as a standalone 4-digit run, one with
-    a cancel/refuse word, and one with a negation anywhere ("não confirmar
-    7802", "ok, não faça isso 7802").
+    stripped of the stored ``"Sender: "`` prefix, mentions, accents and
+    smart apostrophes. Rejects a reply without the code as a standalone
+    4-digit run, one with a cancel/refuse word, and one with a negation
+    anywhere ("não confirmar 7802", "ok, não faça isso 7802", "I can't
+    confirm 7802" with a smart apostrophe).
     """
     if sender_name and text.startswith(f"{sender_name}:"):
         text = text[len(sender_name) + 1 :]
     text = _MENTION_ISOLATE.sub(" ", text)
     text = _MENTION_PLAIN.sub(" ", text)
-    cleaned = fold(text)
+    # fold() keeps smart apostrophes (NFKD does not touch them); the negation
+    # regex needs the ASCII form, so map them here (phone keyboards).
+    cleaned = fold(text).translate(_APOSTROPHES)
     if not re.search(rf"(?<!\d){re.escape(nonce)}(?!\d)", cleaned):
         return False
     tokens = re.findall(r"[a-z]+", cleaned)
@@ -234,29 +244,18 @@ def _matches_confirmation(text: str, nonce: str, *, sender_name: str | None = No
     return any(token in exact or _confirming_token(token) for token in tokens)
 
 
-def _normalize_for_digest(value):
-    """Lower-case every string in ``value`` and collapse whitespace, recursively.
-
-    The digest must match a repeat of the same call reworded only in case or
-    spacing (the model rewrites prose between turns), while the stored
-    arguments keep their original case for the replay hint. Accents are NOT
-    stripped (``fold`` would): identifiers such as ``group_name`` are matched
-    case-insensitively but accent-sensitively by ``match_shared_group``, so an
-    accent-folding digest would let "Sao Paulo" match a confirmed "São Paulo"
-    and schedule into a different group the admin never confirmed.
-    """
-    if isinstance(value, str):
-        return re.sub(r"\s+", " ", value.lower()).strip()
-    if isinstance(value, dict):
-        return {key: _normalize_for_digest(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_normalize_for_digest(item) for item in value]
-    return value
-
-
 def _action_digest(action: str, args: dict) -> str:
+    """The digest is EXACT over the serialized arguments.
+
+    A gate-side case/whitespace normalization would widen what runs after a
+    confirmation (a memory document differing only in case or spacing would
+    match the confirmed one). Callers that want a lenient match pre-normalize
+    their own arguments before the gate (scheduled tasks normalize text and
+    schedule for case and whitespace); anything that still misses takes the
+    replay-hint path in ``group_action_gate``, never a fresh code.
+    """
     return hashlib.sha256(
-        json.dumps([action, _normalize_for_digest(args)], sort_keys=True, default=str).encode()
+        json.dumps([action, args], sort_keys=True, default=str).encode()
     ).hexdigest()
 
 
