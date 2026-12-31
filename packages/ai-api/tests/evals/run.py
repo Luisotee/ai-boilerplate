@@ -32,14 +32,16 @@ os.environ["LOGFIRE_TOKEN"] = ""  # an eval run ships no telemetry
 async def _main(model_choice: str, repeat: int, min_pass: float, delay: float) -> int:
     from pydantic_ai.models.google import GoogleModel
 
-    from ai_api.agent.model_chain import google_provider
+    from ai_api.agent.model_chain import GEMINI_MODEL_SETTINGS, google_provider
     from ai_api.config import settings
     from tests.evals.golden import golden_dataset
     from tests.evals.harness import EvalInput, EvalOutput, run_case
 
     model = None  # the production chain via build_runtime_model()
     if model_choice == "gemini":
-        model = GoogleModel(settings.gemini_model, provider=google_provider)
+        model = GoogleModel(
+            settings.gemini_model, provider=google_provider, settings=GEMINI_MODEL_SETTINGS
+        )
 
     async def task(inputs: EvalInput) -> EvalOutput:
         # Free-tier keys allow ~15 requests a minute; a case makes 1-3.

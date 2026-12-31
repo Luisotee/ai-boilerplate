@@ -315,9 +315,10 @@ REGISTRY: list[SettingSpec] = [
         "str",
         True,
         "model",
-        "Gemini model name (e.g. gemini-3.1-flash-lite) — the fallback when "
-        "DEEPSEEK_API_KEY is set, otherwise the only model. Free-form string; "
-        "takes effect on the next message (≤ ~10s in the stream worker).",
+        "Gemini model name (e.g. gemini-3.5-flash-lite) — the fallback when "
+        "DEEPSEEK_API_KEY is set, otherwise the only model. Runs at thinking "
+        "level medium; free-form string, so the named model must accept it. "
+        "Takes effect on the next message (≤ ~10s in the stream worker).",
     ),
     SettingSpec(
         "deepseek_model",

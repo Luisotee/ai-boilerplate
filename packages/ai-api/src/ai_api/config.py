@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     gemini_api_key: str
     # Gemini: the fallback when DEEPSEEK_API_KEY is set, otherwise the only model.
     # Overridable at runtime via /admin.
-    gemini_model: str = "gemini-3.1-flash-lite"
+    gemini_model: str = "gemini-3.5-flash-lite"
 
     # DeepSeek primary model (optional — when set, the agent runs DeepSeek first and
     # falls back to Gemini via FallbackModel; when unset, it runs on Gemini alone)
