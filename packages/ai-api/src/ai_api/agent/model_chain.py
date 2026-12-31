@@ -98,8 +98,9 @@ DEEPSEEK_MODEL_SETTINGS = OpenAIChatModelSettings(extra_body={"thinking": {"type
 # pydantic-ai translates per model: `thinking_level` on Gemini 3+ models
 # (gemini-3.5-flash-lite takes MINIMAL/LOW/MEDIUM/HIGH), `thinking_budget` on
 # Gemini 2.5 models, and dropped for models with no thinking setting, so an
-# operator-named `gemini_model` keeps working.
-GEMINI_MODEL_SETTINGS: ModelSettings = {"thinking": "medium"}
+# operator-named `gemini_model` keeps working. `thinking_summary: False` keeps
+# thought summaries out of the reply (and out of history replayed to DeepSeek).
+GEMINI_MODEL_SETTINGS: ModelSettings = {"thinking": "medium", "thinking_summary": False}
 
 
 class Cooldown:
