@@ -105,6 +105,7 @@ def test_thinking_settings_stay_per_model():
 
     settings = mock_openai_chat.call_args.kwargs["settings"]
     assert settings["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert "thinking" not in settings
     assert mock_google.call_args.kwargs["settings"] == {"thinking": "medium"}
 
 
@@ -162,5 +163,6 @@ def test_real_chain_objects_construct():
     assert isinstance(deepseek, OpenAIChatModel)
     assert deepseek.model_name == settings.deepseek_model
     assert deepseek.settings["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert "thinking" not in (deepseek.settings or {})
     assert not (gemini.settings or {}).get("extra_body")
     assert gemini.settings["thinking"] == "medium"
