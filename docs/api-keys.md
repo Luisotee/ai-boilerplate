@@ -38,7 +38,7 @@ Gemini runs the chat agent (or backs it up when DeepSeek is configured), generat
 
 ```env
 GEMINI_API_KEY=AIza...
-GEMINI_MODEL=gemini-3.1-flash-lite   # optional, this is the default
+GEMINI_MODEL=gemini-3.5-flash-lite   # optional, this is the default
 ```
 
 `GEMINI_MODEL` can also be changed live with `PATCH /admin/settings` (`gemini_model`), with no restart. The text-to-speech model is set separately with `TTS_MODEL`.

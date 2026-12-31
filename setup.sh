@@ -437,7 +437,7 @@ if [ "$SKIP_ENV" = false ]; then
   echo ""
   echo "  Chat model. The default is Google's cheapest tier; change it any time in"
   echo "  .env, or live via PATCH /admin/settings (no restart needed)."
-  ask_value GEMINI_MODEL "gemini-3.1-flash-lite" "Enter for 'gemini-3.1-flash-lite'"
+  ask_value GEMINI_MODEL "gemini-3.5-flash-lite" "Enter for 'gemini-3.5-flash-lite'"
 
   # Optional: DeepSeek as the primary model (Gemini becomes the fallback).
   # Deliberately NOT in REQUIRED_KEYS — without it the agent runs on Gemini alone.

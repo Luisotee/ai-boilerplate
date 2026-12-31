@@ -91,6 +91,16 @@ _COOLDOWN_STATUSES = frozenset({401, 402, 403, 404, 429})
 # agent- or run-level model_settings.
 DEEPSEEK_MODEL_SETTINGS = OpenAIChatModelSettings(extra_body={"thinking": {"type": "disabled"}})
 
+# Gemini's default thinking level is MINIMAL (near-off), which can end multi-step
+# tool work early, so run Gemini at MEDIUM. Kept in the Gemini model's OWN
+# settings (merged per model) so it is never sent to DeepSeek — do not move it to
+# agent- or run-level model_settings. The unified `thinking` setting is what
+# pydantic-ai translates per model: `thinking_level` on Gemini 3+ models
+# (gemini-3.5-flash-lite takes MINIMAL/LOW/MEDIUM/HIGH), `thinking_budget` on
+# Gemini 2.5 models, and dropped for models with no thinking setting, so an
+# operator-named `gemini_model` keeps working.
+GEMINI_MODEL_SETTINGS: ModelSettings = {"thinking": "medium"}
+
 
 class Cooldown:
     """Per-process "skip this provider until" marker, shared across runs."""
@@ -216,7 +226,9 @@ deepseek_cooldown = Cooldown(DEEPSEEK_COOLDOWN_SECONDS)
 
 def build_model(deepseek_model_name: str, gemini_model_name: str) -> Model:
     """DeepSeek -> Gemini when DeepSeek is configured, else Gemini alone."""
-    gemini = GoogleModel(gemini_model_name, provider=google_provider)
+    gemini = GoogleModel(
+        gemini_model_name, provider=google_provider, settings=GEMINI_MODEL_SETTINGS
+    )
     if deepseek_provider is None:
         return gemini
     deepseek = GuardedModel(

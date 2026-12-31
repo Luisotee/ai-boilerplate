@@ -89,8 +89,9 @@ def test_deepseek_then_gemini_when_configured():
     assert mock_google.call_args.args[0] == "gemini-3.1-pro"
 
 
-def test_deepseek_thinking_disabled_only_on_deepseek():
-    """extra_body lives in DeepSeek's own settings; Gemini gets none."""
+def test_thinking_settings_stay_per_model():
+    """DeepSeek's thinking stays disabled in its own settings; Gemini's own
+    settings carry thinking=medium, and neither leaks into the other model."""
     provider = MagicMock(name="deepseek_provider")
     with _runtime_state({}, provider) as (agent_core, chain):
         with (
@@ -104,7 +105,7 @@ def test_deepseek_thinking_disabled_only_on_deepseek():
 
     settings = mock_openai_chat.call_args.kwargs["settings"]
     assert settings["extra_body"] == {"thinking": {"type": "disabled"}}
-    assert "settings" not in mock_google.call_args.kwargs
+    assert mock_google.call_args.kwargs["settings"] == {"thinking": "medium"}
 
 
 async def test_run_stream_events_receives_model_override():
@@ -162,3 +163,4 @@ def test_real_chain_objects_construct():
     assert deepseek.model_name == settings.deepseek_model
     assert deepseek.settings["extra_body"] == {"thinking": {"type": "disabled"}}
     assert not (gemini.settings or {}).get("extra_body")
+    assert gemini.settings["thinking"] == "medium"
